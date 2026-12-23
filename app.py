@@ -42,6 +42,7 @@ class App:
         self._mood_window = None
         self._mood_paused = False
         self._post_uin = ""
+        self._friend_view_account = ""
         self.friend_rows = []
         self.post_rows = []
         self.event_rows = []
@@ -144,7 +145,7 @@ class App:
         controls.pack(fill="x", pady=(0, 10))
         self.sync_button = ttk.Button(controls, text="更新好友名单", command=self.sync_friends)
         self.sync_button.pack(side="left")
-        self.single_button = ttk.Button(controls, text="单人试测", command=lambda: self.probe(False))
+        self.single_button = ttk.Button(controls, text="检测选中好友", command=lambda: self.probe(False))
         self.single_button.pack(side="left", padx=6)
         self.batch_button = ttk.Button(controls, text="检测当前列表", command=lambda: self.probe(True))
         self.batch_button.pack(side="left")
@@ -235,14 +236,19 @@ class App:
         if self.archive_factory is None:
             from archive import Archive
             self.archive_factory = Archive
+        same_account = account == self.account and self.db is not None
         self._close_mood_dialog()
-        self.db = self.archive_factory(self.data, account)
+        if not same_account:
+            self.db = self.archive_factory(self.data, account)
         self.account = account
         self.account_var.set(account)
         self.timer_var.set(False)
         self._cancel_timer()
-        self.search_var.set("")
-        self._post_uin = ""
+        if not same_account:
+            self.search_var.set("")
+            self.only_star_var.set(False)
+            self._post_uin = ""
+            self.reciprocal_var.set(False)
         self.status_var.set(f"本地账号 {account} · " + ("已登录" if self._online() else "离线浏览"))
         self._refresh_accounts()
         self._refresh()
@@ -252,8 +258,11 @@ class App:
 
     def _controls(self):
         network_state = "normal" if self._online() and not self.busy else "disabled"
-        for button in (self.sync_button, self.single_button, self.batch_button, self.archive_button, self.timer_check, self.reciprocal_check, self.mood_selected_button, self.mood_list_button):
+        for button in (self.sync_button, self.archive_button, self.timer_check, self.reciprocal_check, self.mood_selected_button, self.mood_list_button):
             button.configure(state=network_state)
+        # Offline detection stays discoverable and offers login when invoked.
+        for button in (self.single_button, self.batch_button):
+            button.configure(state="disabled" if self.busy else "normal")
         self.login_button.configure(state="disabled" if self.busy else "normal")
         self.account_box.configure(state="disabled" if self.busy else "readonly")
         self.cancel_button.configure(state="normal" if self.busy else "disabled")
@@ -339,6 +348,8 @@ class App:
     def login(self):
         if self.busy:
             return
+        self.reciprocal_var.set(False)
+        previous_account = self.account
         if self.client_factory is None:
             from provider import Client
             self.client_factory = Client
@@ -354,7 +365,10 @@ class App:
             self.client = client
             self.online_account = str(account)
             self.open_account(str(account))
-            self.status_var.set("登录成功 · 可手动更新好友名单；检测和归档需单独开始")
+            if previous_account == self.account:
+                self.status_var.set("登录成功 · 已保留筛选和选择，请再次点击检测并确认")
+            else:
+                self.status_var.set("登录成功 · 请更新好友名单并重新选择检测对象")
 
         self._start("等待扫码登录…", work, done)
 
@@ -404,14 +418,20 @@ class App:
         self._start("正在更新好友名单…", work)
 
     def _selected_friends(self):
-        return [self.friend_rows[int(i)] for i in self.friend_tree.selection()]
+        return [self.friend_rows[int(i)] for i in self.friend_tree.selection()
+                if str(i).isdigit() and int(i) < len(self.friend_rows)]
 
     def probe(self, all_friends=False):
-        if not self._online() or self.busy:
+        if self.busy:
             return
-        rows = list(self.friend_rows) if all_friends else self._selected_friends()[:1]
+        if not self._online():
+            self.reciprocal_var.set(False)
+            if messagebox.askyesno("需要扫码登录", "本地检测记录可以重复检查。请先扫码登录当前账号，登录后再次点击检测并确认。\n\n现在扫码登录？", default="yes", parent=self.root):
+                self.login()
+            return
+        rows = list(self.friend_rows) if all_friends else self._selected_friends()
         if not rows:
-            messagebox.showinfo("选择好友", "请先更新好友名单，并选择需要试测的好友。", parent=self.root)
+            messagebox.showinfo("选择好友", "请先更新好友名单，并选择一位或多位需要检查的好友。", parent=self.root)
             return
         if not messagebox.askyesno("确认可能留下访客记录", f"即将检测 {len(rows)} 位好友的主页、说说和留言板。\n\n{RISK}", default="no", parent=self.root):
             return
@@ -680,6 +700,12 @@ class App:
             self._refresh()
 
     def _refresh(self):
+        same_account = self._friend_view_account == self.account
+        selected_uins = {row["uin"] for row in self._selected_friends()} if same_account else set()
+        old_focus = self.friend_tree.focus()
+        focused_uin = (self.friend_rows[int(old_focus)]["uin"]
+                       if same_account and str(old_focus).isdigit() and int(old_focus) < len(self.friend_rows) else "")
+        old_x, old_y = self.friend_tree.xview()[0], self.friend_tree.yview()[0]
         query = self.search_var.get().strip()
         self.friend_rows = self.db.friends(query) if self.db else []
         if self.only_star_var.get():
@@ -709,6 +735,15 @@ class App:
                 else:
                     values = tuple(row.get(k, "") for k in ("time", "name", "uin", "event"))
                 tree.insert("", "end", iid=str(index), values=values)
+        self._friend_view_account = self.account
+        for index, row in enumerate(self.friend_rows):
+            if row["uin"] in selected_uins:
+                self.friend_tree.selection_add(str(index))
+            if row["uin"] == focused_uin:
+                self.friend_tree.focus(str(index))
+        if same_account:
+            self.friend_tree.xview_moveto(old_x)
+            self.friend_tree.yview_moveto(old_y)
         friends = self.db.friends() if self.db else []
         values = {
             "friends": len(friends),

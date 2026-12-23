@@ -411,5 +411,150 @@ class DesktopTests(unittest.TestCase):
         self.ui._cancel_timer()
 
 
+    def test_same_checked_friend_can_be_checked_twice_without_reselection(self):
+        self.login()
+        self.ui.db.rows[0].update(status="正常开放", **dict.fromkeys(STATES, "开放"))
+        self.ui._refresh()
+        self.ui.friend_tree.selection_set("0")
+        with patch("app.messagebox.askyesno", return_value=True), patch("app.messagebox.showinfo") as info:
+            for _ in range(2):
+                self.ui.single_button.invoke()
+                self.finish()
+                self.assertFalse(self.ui.single_button.instate(["disabled"]))
+                self.assertEqual([r["uin"] for r in self.ui._selected_friends()], ["12345"])
+        self.assertEqual(self.client.probe.call_count, 2)
+        self.assertEqual(len(self.ui.db.records), 2)
+        info.assert_not_called()
+
+    def test_checked_current_list_can_be_checked_twice(self):
+        self.login()
+        self.ui.db.rows[0].update(status="拒绝访问", **dict.fromkeys(STATES, "拒绝"))
+        self.ui._refresh()
+        with patch("app.messagebox.askyesno", return_value=True):
+            for _ in range(2):
+                self.ui.batch_button.invoke()
+                self.finish()
+                self.assertFalse(self.ui.batch_button.instate(["disabled"]))
+        self.assertEqual(self.client.probe.call_count, 2)
+
+    def test_multiselect_recheck_retains_targets_when_rows_reorder(self):
+        self.login()
+        self.ui.db.rows.append({"uin": "56789", "name": "第二好友", "star": False,
+                                "status": "正常开放", **dict.fromkeys(STATES, "开放")})
+        self.ui._refresh()
+        self.ui.friend_tree.selection_set("0", "1")
+        self.ui.friend_tree.focus("1")
+        class QuickEvent(threading.Event):
+            def wait(self, timeout=None):
+                return self.is_set() if timeout == 5 else super().wait(timeout)
+        with patch("app.threading.Event", QuickEvent), patch("app.messagebox.askyesno", return_value=True):
+            self.ui.single_button.invoke()
+            self.finish()
+            self.ui.db.rows.reverse()
+            self.ui._refresh()
+            self.assertEqual({r["uin"] for r in self.ui._selected_friends()}, {"12345", "56789"})
+            self.assertEqual(self.ui.friend_rows[int(self.ui.friend_tree.focus())]["uin"], "56789")
+            self.ui.single_button.invoke()
+            self.finish()
+        self.assertEqual([call.args[0] for call in self.client.probe.call_args_list],
+                         ["12345", "56789", "56789", "12345"])
+
+    def test_offline_detection_guides_login_then_requires_a_new_confirmation(self):
+        self.ui.open_account("998877")
+        db = self.ui.db
+        self.ui.db.rows[0]["star"] = True
+        self.ui.only_star_var.set(True)
+        self.ui.search_var.set("测试")
+        self.ui._refresh()
+        self.ui.friend_tree.selection_set("0")
+        self.ui.reciprocal_var.set(True)
+        self.assertFalse(self.ui.single_button.instate(["disabled"]))
+        with patch("app.messagebox.askyesno", return_value=True) as ask:
+            self.ui.single_button.invoke()
+            self.finish()
+        self.assertEqual(ask.call_count, 1)
+        self.assertIs(self.ui.db, db)
+        self.assertEqual(self.ui.search_var.get(), "测试")
+        self.assertTrue(self.ui.only_star_var.get())
+        self.assertEqual([r["uin"] for r in self.ui._selected_friends()], ["12345"])
+        self.assertFalse(self.ui.reciprocal_var.get())
+        self.client.probe.assert_not_called()
+        self.client.friends.assert_not_called()
+        with patch("app.messagebox.askyesno", return_value=False):
+            self.ui.single_button.invoke()
+        self.client.probe.assert_not_called()
+        with patch("app.messagebox.askyesno", return_value=True):
+            self.ui.single_button.invoke()
+            self.finish()
+        self.client.probe.assert_called_once()
+
+    def test_startup_detection_buttons_offer_login_without_visiting(self):
+        for button in (self.ui.single_button, self.ui.batch_button):
+            self.assertFalse(button.instate(["disabled"]))
+            with patch("app.messagebox.askyesno", return_value=False) as ask:
+                button.invoke()
+            ask.assert_called_once()
+            self.assertFalse(self.ui.busy)
+        self.client.probe.assert_not_called()
+
+    def test_login_different_account_clears_old_targets_filters_and_authorization(self):
+        self.ui.open_account("123456")
+        self.ui.db.rows[0]["star"] = True
+        self.ui.search_var.set("测试")
+        self.ui.only_star_var.set(True)
+        self.ui._refresh()
+        self.ui.friend_tree.selection_set("0")
+        self.ui.reciprocal_var.set(True)
+        with patch("app.messagebox.askyesno", return_value=True):
+            self.ui.single_button.invoke()
+            self.finish()
+        self.assertEqual(self.ui.account, "998877")
+        self.assertEqual(self.ui.friend_tree.selection(), ())
+        self.assertEqual(self.ui.search_var.get(), "")
+        self.assertFalse(self.ui.only_star_var.get())
+        self.assertFalse(self.ui.reciprocal_var.get())
+        self.client.probe.assert_not_called()
+
+    def test_cancel_and_error_allow_same_selection_to_be_checked_again(self):
+        self.login()
+        self.ui.friend_tree.selection_set("0")
+        def cancelled(uin, *, stop):
+            stop.set()
+            return dict.fromkeys(STATES, "开放")
+        self.client.probe.side_effect = cancelled
+        with patch("app.messagebox.askyesno", return_value=True):
+            self.ui.single_button.invoke()
+            self.finish()
+            self.assertFalse(self.ui.single_button.instate(["disabled"]))
+            self.assertEqual(self.ui.friend_tree.selection(), ("0",))
+            self.client.probe.side_effect = OSError("network")
+            self.ui.single_button.invoke()
+            self.finish()
+            self.assertFalse(self.ui.single_button.instate(["disabled"]))
+            self.assertEqual(self.ui.friend_tree.selection(), ("0",))
+            self.client.probe.side_effect = None
+            self.ui.single_button.invoke()
+            self.finish()
+        self.assertEqual(self.client.probe.call_count, 3)
+        self.assertEqual(len(self.ui.db.records), 1)
+
+    def test_same_account_refresh_keeps_scroll_and_focus_by_qq(self):
+        self.login()
+        self.ui.db.rows = [{"uin": str(10000 + i), "name": "好友" + str(i), "star": False}
+                           for i in range(60)]
+        self.ui._refresh()
+        self.root.update()
+        self.ui.friend_tree.selection_set("35")
+        self.ui.friend_tree.focus("35")
+        self.ui.friend_tree.yview_moveto(.5)
+        self.root.update()
+        previous = self.ui.friend_tree.yview()[0]
+        self.ui._refresh()
+        self.root.update()
+        self.assertEqual([r["uin"] for r in self.ui._selected_friends()], ["10035"])
+        self.assertEqual(self.ui.friend_rows[int(self.ui.friend_tree.focus())]["uin"], "10035")
+        self.assertAlmostEqual(self.ui.friend_tree.yview()[0], previous, delta=.02)
+
+
 if __name__ == "__main__":
     unittest.main()
