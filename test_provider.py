@@ -183,6 +183,85 @@ class ProviderTests(unittest.TestCase):
         client._raw = Mock(return_value='{"code":0,"data":[]}')
         self.assertEqual(client.feed(0), [])
 
+    def test_mood_page_uses_only_mood_list_and_preserves_post_fields(self):
+        client = self.client()
+        payload = {"code": 0, "usrinfo": {"uin": 20002, "name": "目标好友", "msgnum": 3}, "msglist": [
+            {"tid": "older", "uin": 20002, "name": "目标好友", "created_time": 1700000000, "content": "旧内容", "is_top": 1},
+            {"tid": "newer", "uin": 40004, "created_time": 1700001000,
+             "conlist": [{"type": 2, "con": "今日 "}, {"type": 2, "uin": 30003, "nick": "朋友"}, {"con": " 晴天"}],
+             "pic": [{"url1": "https://a.qpic.cn/small.jpg", "url3": "https://a.qpic.cn/large.jpg"}, {"url3": "https://evil.example/private"}],
+             "video": [{"play_url": "https://v.qq.com/movie.mp4"}],
+             "rt_uinname": "原作者", "rt_con": {"content": "原说说"}, "rt_tid": "origin",
+             "cmtnum": 2, "commentlist": [{"uin": 30003, "name": "评论者", "content": "不错", "list_3": [{"uin": 20002, "content": "谢谢"}]}],
+             "likecount": 0, "likemans": [], "has_more_con": 1}]}
+        client.session.get = Mock(return_value=response("shine_Callback(" + json.dumps(payload) + ");"))
+        client.session.post = Mock()
+        posts, more = client.mood_page("20002", 0, 2)
+        self.assertTrue(more)
+        self.assertEqual([item["id"] for item in posts], ["20002:newer", "20002:older"])
+        self.assertEqual(posts[0]["uin"], "20002")
+        self.assertEqual(posts[0]["name"], "目标好友")
+        self.assertIn("今日 @朋友 晴天", posts[0]["text"])
+        self.assertIn("转发自 原作者\n原说说", posts[0]["text"])
+        self.assertEqual(posts[0]["media"], ["https://a.qpic.cn/large.jpg", "https://v.qq.com/movie.mp4"])
+        self.assertEqual(posts[0]["comments"]["items"][0]["replies"][0]["text"], "谢谢")
+        self.assertEqual(posts[0]["likes"]["count"], 0)
+        self.assertTrue(posts[0]["text_truncated"])
+        self.assertTrue(posts[1]["pinned"])
+        self.assertEqual(client.session.get.call_count, 1)
+        self.assertEqual(client.session.get.call_args.args[0], provider.BASE + "taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6")
+        params = client.session.get.call_args.kwargs["params"]
+        self.assertEqual((params["uin"], params["sort"], params["pos"], params["num"]), ("20002", "0", "0", "2"))
+        client.session.post.assert_not_called()
+
+    def test_mood_page_logical_pagination_counts_hidden_slots(self):
+        client = self.client()
+        client._query = Mock(return_value={"code": 0, "usrinfo": {"msgnum": 45}, "msglist": [{"tid": "visible", "created_time": 1700000000}]})
+        posts, more = client.mood_page("20002", 20)
+        self.assertEqual(len(posts), 1)
+        self.assertTrue(more)
+        self.assertEqual(client._query.call_args.args[1]["pos"], "20")
+        _, more = client.mood_page("20002", 40)
+        self.assertFalse(more)
+
+    def test_mood_page_distinguishes_end_and_unavailable_tail(self):
+        client = self.client()
+        for records in ([], None):
+            for pos, total in ((0, 0), (20, 20)):
+                client._query = Mock(return_value={"code": 0, "usrinfo": {"msgnum": total}, "msglist": records})
+                self.assertEqual(client.mood_page("20002", pos), ([], False))
+            client._query = Mock(return_value={"code": 0, "usrinfo": {"msgnum": 40}, "msglist": records})
+            with self.assertRaises(PermissionError):
+                client.mood_page("20002", 20)
+        client._query = Mock(return_value={"code": 0, "msglist": []})
+        self.assertEqual(client.mood_page("20002", 0), ([], False))
+
+    def test_mood_page_errors_do_not_become_completed_archive(self):
+        client = self.client()
+        for item in ({"code": 0}, {"code": 0, "msglist": None}, {"code": 0, "msglist": {}},
+                     {"code": 0, "msglist": [{"content": "ID missing"}]},
+                     {"code": -10000, "message": "使用人数过多，请稍后再试"}):
+            client._query = Mock(return_value=item)
+            with self.subTest(item=item), self.assertRaises(provider.ProviderError):
+                client.mood_page("20002", 0)
+        client._query = Mock(return_value={"code": -4009})
+        with self.assertRaises(PermissionError):
+            client.mood_page("20002", 0)
+        client._query = Mock(return_value={"code": -3000})
+        with self.assertRaises(provider.SessionExpired):
+            client.mood_page("20002", 0)
+        client._query = Mock(side_effect=provider.ProviderError("network"))
+        with self.assertRaises(provider.ProviderError):
+            client.mood_page("20002", 0)
+
+    def test_mood_page_rejects_invalid_arguments_before_network(self):
+        client = self.client()
+        client._query = Mock()
+        for args in (("bad", 0), ("20002", -1), ("20002", True), ("20002", 0, 0), ("20002", 0, 101)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                client.mood_page(*args)
+        client._query.assert_not_called()
+
     def test_download_denies_external_redirects_and_removes_partial(self):
         client = self.client()
         with tempfile.TemporaryDirectory() as folder:

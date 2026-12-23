@@ -38,6 +38,10 @@ class App:
         self._next_run = 0.0
         self._qr_window = None
         self._qr_image = None
+        self.mood_queue = None
+        self._mood_window = None
+        self._mood_paused = False
+        self._post_uin = ""
         self.friend_rows = []
         self.post_rows = []
         self.event_rows = []
@@ -113,10 +117,21 @@ class App:
         toolbar.pack(fill="x", pady=(0, 12))
         self.search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=30)
         self.search_entry.pack(side="left")
-        self.search_entry.bind("<Return>", lambda _: self._refresh())
-        ttk.Button(toolbar, text="搜索", command=self._refresh).pack(side="left", padx=6)
+        self.search_entry.bind("<Return>", lambda _: self.search())
+        ttk.Button(toolbar, text="搜索", command=self.search).pack(side="left", padx=6)
         ttk.Label(toolbar, text="备注、QQ号、动态关键词", style="Sub.TLabel").pack(side="left")
-        ttk.Button(toolbar, text="导出当前列表", command=self.export).pack(side="right")
+        self.export_button = ttk.Button(toolbar, text="导出当前列表", command=self.export)
+        self.export_button.pack(side="right")
+        self.export_dir_button = ttk.Button(toolbar, text="打开导出目录", command=self.open_export_dir)
+        self.export_dir_button.pack(side="right", padx=5)
+        bottom = ttk.Frame(main)
+        bottom.pack(side="bottom", fill="x", pady=(13, 0))
+        self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=90)
+        self.progress.pack(side="left", padx=(0, 10))
+        self.cancel_button = ttk.Button(bottom, text="停止任务", command=self.cancel, state="disabled")
+        self.cancel_button.pack(side="right")
+        self.status_label = ttk.Label(bottom, textvariable=self.status_var, style="Sub.TLabel", wraplength=660)
+        self.status_label.pack(side="left", fill="x", expand=True)
         self.notebook = ttk.Notebook(main)
         self.notebook.pack(fill="both", expand=True)
         friends = ttk.Frame(self.notebook, padding=(0, 12, 0, 0))
@@ -142,6 +157,13 @@ class App:
         self.reciprocal_check = ttk.Checkbutton(privacy_bar, text="自动对等限制（仅本轮）", variable=self.reciprocal_var)
         self.reciprocal_check.pack(side="left")
         ttk.Label(privacy_bar, text="仅对主页、说说、留言板三项明确拒绝且复核通过的人设置空间禁止访问。", style="Sub.TLabel").pack(side="left", padx=10)
+        moods_bar = ttk.Frame(friends)
+        moods_bar.pack(fill="x", pady=(0, 9))
+        self.mood_selected_button = ttk.Button(moods_bar, text="抓取选中好友说说…", command=self.open_mood_dialog)
+        self.mood_selected_button.pack(side="left")
+        self.mood_list_button = ttk.Button(moods_bar, text="抓取当前列表说说…", command=lambda: self.open_mood_dialog(True))
+        self.mood_list_button.pack(side="left", padx=6)
+        ttk.Label(moods_bar, text="从新到旧 · 默认全部 · 可暂停或转下一人", style="Sub.TLabel").pack(side="left", padx=6)
         self.friend_tree = self._tree(friends, ("star", "name", "uin", *STATES, "status", "time", "archived_posts", "last_post_time"),
                                      ("关注", "备注", "QQ号", *STATES, "综合状态", "检测时间", "归档条数", "最新归档发布时间"),
                                      (50, 140, 115, 65, 65, 65, 110, 155, 85, 160))
@@ -149,7 +171,7 @@ class App:
         self.friend_tree.bind("<Return>", self.friend_posts)
         pcontrols = ttk.Frame(posts)
         pcontrols.pack(fill="x", pady=(0, 10))
-        self.archive_button = ttk.Button(pcontrols, text="归档最新动态", style="Accent.TButton", command=self.archive_now)
+        self.archive_button = ttk.Button(pcontrols, text="归档个人中心动态", style="Accent.TButton", command=self.archive_now)
         self.archive_button.pack(side="left")
         ttk.Label(pcontrols, text="每次页数").pack(side="left", padx=(12, 3))
         ttk.Spinbox(pcontrols, from_=1, to=100, textvariable=self.pages_var, width=5).pack(side="left")
@@ -176,13 +198,6 @@ class App:
         ttk.Button(lower, text="打开此动态的本地媒体", command=self.open_media).pack(anchor="e", pady=5)
         ttk.Label(events, text="检测时间仅表示观察到变化的时间。列表消失和动态不可见均不能单独证明被删除或屏蔽。", style="Sub.TLabel").pack(anchor="w", pady=(0, 10))
         self.event_tree = self._tree(events, ("time", "name", "uin", "event"), ("观察时间", "好友", "QQ号", "变化"), (170, 140, 110, 600))
-        bottom = ttk.Frame(main)
-        bottom.pack(fill="x", pady=(13, 0))
-        self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=110)
-        self.progress.pack(side="left", padx=(0, 12))
-        ttk.Label(bottom, textvariable=self.status_var, style="Sub.TLabel").pack(side="left", fill="x", expand=True)
-        self.cancel_button = ttk.Button(bottom, text="停止任务", command=self.cancel, state="disabled")
-        self.cancel_button.pack(side="right")
 
     @staticmethod
     def _tree(parent, columns, headings, widths):
@@ -220,12 +235,14 @@ class App:
         if self.archive_factory is None:
             from archive import Archive
             self.archive_factory = Archive
+        self._close_mood_dialog()
         self.db = self.archive_factory(self.data, account)
         self.account = account
         self.account_var.set(account)
         self.timer_var.set(False)
         self._cancel_timer()
         self.search_var.set("")
+        self._post_uin = ""
         self.status_var.set(f"本地账号 {account} · " + ("已登录" if self._online() else "离线浏览"))
         self._refresh_accounts()
         self._refresh()
@@ -235,11 +252,24 @@ class App:
 
     def _controls(self):
         network_state = "normal" if self._online() and not self.busy else "disabled"
-        for button in (self.sync_button, self.single_button, self.batch_button, self.archive_button, self.timer_check, self.reciprocal_check):
+        for button in (self.sync_button, self.single_button, self.batch_button, self.archive_button, self.timer_check, self.reciprocal_check, self.mood_selected_button, self.mood_list_button):
             button.configure(state=network_state)
         self.login_button.configure(state="disabled" if self.busy else "normal")
         self.account_box.configure(state="disabled" if self.busy else "readonly")
         self.cancel_button.configure(state="normal" if self.busy else "disabled")
+        self.export_dir_button.configure(state="normal" if self.db else "disabled")
+        if self._mood_window is not None:
+            running = self.busy and self.mood_queue is not None
+            for button in (self.mood_pause_button, self.mood_skip_button):
+                button.configure(state="normal" if running else "disabled")
+            self.mood_stop_button.configure(state="normal" if running else "disabled")
+            self.mood_start_button.configure(state="normal" if self._online() and not self.busy else "disabled")
+            def enable_options(parent):
+                for child in parent.winfo_children():
+                    if isinstance(child, (ttk.Radiobutton, ttk.Spinbox, ttk.Checkbutton)):
+                        child.configure(state="disabled" if running else "normal")
+                    enable_options(child)
+            enable_options(self._mood_options)
 
     def _start(self, label, work, on_done=None):
         if self.busy or self.closed:
@@ -272,6 +302,8 @@ class App:
                 kind, payload = self.messages.get_nowait()
                 if kind == "status":
                     self.status_var.set(payload)
+                    if self._mood_window is not None and self.mood_queue is not None:
+                        self.mood_status_var.set(payload)
                 elif kind == "qr":
                     self._show_qr(payload)
                 elif kind == "done":
@@ -293,6 +325,12 @@ class App:
                         on_done(result)
                     else:
                         self.status_var.set(str(result or "任务完成"))
+                    if self.mood_queue is not None:
+                        self.mood_queue = None
+                        self._mood_paused = False
+                        if self._mood_window is not None:
+                            self.mood_status_var.set(self.status_var.get())
+                            self.mood_pause_button.configure(text="暂停")
                     self._refresh()
         except queue.Empty:
             pass
@@ -415,6 +453,123 @@ class App:
 
         self._start("开始权限检测…", work, done)
 
+    def open_mood_dialog(self, all_friends=False):
+        if not self._online() or self.busy:
+            return
+        rows = list(self.friend_rows) if all_friends else self._selected_friends()
+        if not rows:
+            messagebox.showinfo("选择好友", "请先选中一位或多位好友，或使用抓取当前列表。", parent=self.root)
+            return
+        if self._mood_window is not None:
+            self._mood_window.destroy()
+        window = self._mood_window = tk.Toplevel(self.root)
+        window.title("好友说说抓取")
+        window.geometry("620x480")
+        window.minsize(540, 450)
+        window.transient(self.root)
+        window.grab_set()
+        self._mood_account = self.account
+        window.protocol("WM_DELETE_WINDOW", self._close_mood_dialog)
+        window.bind("<Escape>", lambda _: self.cancel())
+        body = ttk.Frame(window, padding=20)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="按好友从新到旧抓取", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w")
+        preview = "、".join(str(row.get("name") or row["uin"]) for row in rows[:3])
+        if len(preview) > 100:
+            preview = preview[:100] + "…"
+        if len(rows) > 3:
+            preview += "等"
+        ttk.Label(body, text=f"本轮 {len(rows)} 位好友 · {preview}", wraplength=540).pack(anchor="w", pady=(8, 12))
+        self.mood_mode_var = tk.StringVar(value="all")
+        self.mood_count_var = tk.IntVar(value=100)
+        self.mood_media_var = tk.BooleanVar(value=self.media_var.get())
+        options = self._mood_options = ttk.Frame(body)
+        options.pack(fill="x")
+        ttk.Radiobutton(options, text="全部可见说说（默认）", variable=self.mood_mode_var, value="all").pack(anchor="w", pady=3)
+        recent = ttk.Frame(options)
+        recent.pack(fill="x", pady=3)
+        ttk.Radiobutton(recent, text="每人最近", variable=self.mood_mode_var, value="recent").pack(side="left")
+        ttk.Spinbox(recent, from_=1, to=1000000, textvariable=self.mood_count_var, width=9).pack(side="left", padx=6)
+        ttk.Label(recent, text="条，抓完转下一人").pack(side="left")
+        ttk.Radiobutton(options, text="增量补抓，遇到上次完整抓取的最新说说后转下一人", variable=self.mood_mode_var, value="incremental").pack(anchor="w", pady=3)
+        ttk.Checkbutton(options, text="保存可获取的图片、视频等媒体", variable=self.mood_media_var).pack(anchor="w", pady=7)
+        ttk.Label(body, text="请求可能留下访客或浏览记录。暂停会等待当前页保存完毕；下一人会保留当前已保存的说说。", wraplength=540, foreground="#955b17").pack(anchor="w", pady=10)
+        self.mood_status_var = tk.StringVar(value="等待开始 · 每位好友独立分页，历史归档保留")
+        ttk.Label(body, textvariable=self.mood_status_var, wraplength=540, style="Sub.TLabel").pack(fill="x", pady=(0, 10))
+        buttons = ttk.Frame(body)
+        buttons.pack(side="bottom", fill="x")
+        self.mood_start_button = ttk.Button(buttons, text="开始抓取", style="Accent.TButton", command=lambda: self.start_moods(rows))
+        self.mood_start_button.pack(side="left")
+        self.mood_pause_button = ttk.Button(buttons, text="暂停", command=self.pause_moods, state="disabled")
+        self.mood_pause_button.pack(side="left", padx=5)
+        self.mood_skip_button = ttk.Button(buttons, text="保存当前页后下一人", command=self.skip_moods, state="disabled")
+        self.mood_skip_button.pack(side="left")
+        self.mood_stop_button = ttk.Button(buttons, text="停止", command=self.cancel, state="disabled")
+        self.mood_stop_button.pack(side="right")
+
+    def _close_mood_dialog(self):
+        if self.mood_queue is not None and self.busy:
+            self.cancel()
+            return
+        if self._mood_window is not None:
+            self._mood_window.destroy()
+            self._mood_window = None
+
+    def start_moods(self, rows):
+        if not self._online() or self.busy:
+            return False
+        if self.account != self._mood_account:
+            messagebox.showinfo("账号已变更", "请在当前账号下重新选择好友。", parent=self._mood_window or self.root)
+            return False
+        mode = self.mood_mode_var.get()
+        limit = 0
+        if mode == "recent":
+            try:
+                limit = int(self.mood_count_var.get())
+                if limit < 1 or limit > 1000000:
+                    raise ValueError
+            except (ValueError, tk.TclError):
+                messagebox.showinfo("检查条数", "请输入 1 到 1000000 的条数。", parent=self._mood_window or self.root)
+                return False
+        if not messagebox.askyesno("开始抓取好友说说", f"即将按顺序读取 {len(rows)} 位好友对当前账号可见的说说，可能留下访客或浏览记录。\n\n是否开始？", default="no", parent=self._mood_window or self.root):
+            return False
+        from moods import MoodQueue
+        runner = self.mood_queue = MoodQueue()
+        self._mood_paused = False
+        client, db = self.client, self.db
+        media = bool(self.mood_media_var.get())
+        selected = [dict(row) for row in rows]
+        if self._mood_window is not None:
+            self.mood_start_button.configure(state="disabled")
+        started = self._start("开始抓取好友说说…", lambda stop: runner.run(
+            client, db, selected, stop, lambda message: self.messages.put(("status", message)),
+            limit=limit, media=media, incremental=mode == "incremental"))
+        if not started:
+            self.mood_queue = None
+        return started
+
+    def pause_moods(self):
+        if self.mood_queue is None or not self.busy:
+            return
+        self._mood_paused = not self._mood_paused
+        if self._mood_paused:
+            self.mood_queue.pause()
+            text = "已请求暂停 · 等待当前页保存完毕"
+        else:
+            self.mood_queue.resume()
+            text = "继续抓取…"
+        self.mood_pause_button.configure(text="继续" if self._mood_paused else "暂停")
+        self.mood_status_var.set(text)
+        self.status_var.set(text)
+
+    def skip_moods(self):
+        if self.mood_queue is None or not self.busy:
+            return
+        self.mood_queue.skip()
+        text = "当前页保存后转下一人" + (" · 已暂停，点击继续后读取" if self._mood_paused else "")
+        self.mood_status_var.set(text)
+        self.status_var.set(text)
+
     def _archive_options(self):
         try:
             return max(1, min(100, int(self.pages_var.get()))), bool(self.media_var.get())
@@ -484,7 +639,7 @@ class App:
         self._timer_id = None
         if self.closed or not self.timer_var.get():
             return
-        if time.monotonic() >= self._next_run and not self.busy:
+        if time.monotonic() >= self._next_run and not self.busy and self._mood_window is None:
             if not self._online():
                 self.timer_var.set(False)
                 return
@@ -512,10 +667,15 @@ class App:
             self.db.star(row["uin"], not bool(row.get("star")))
         self._refresh()
 
+    def search(self):
+        self._post_uin = ""
+        self._refresh()
+
     def friend_posts(self, _=None):
         rows = self._selected_friends()
         if rows:
-            self.search_var.set(rows[0]["uin"])
+            self._post_uin = rows[0]["uin"]
+            self.search_var.set(self._post_uin)
             self.notebook.select(1)
             self._refresh()
 
@@ -531,7 +691,11 @@ class App:
             activity[post.get("uin", "")] = (count + 1, max(latest, post.get("time", "")))
         for row in self.friend_rows:
             row["archived_posts"], row["last_post_time"] = activity.get(row["uin"], (0, ""))
-        self.post_rows = self.db.posts(query) if self.db else []
+        if self._post_uin and query == self._post_uin:
+            self.post_rows = self.db.posts(uin=self._post_uin) if self.db else []
+        else:
+            self._post_uin = ""
+            self.post_rows = self.db.posts(query) if self.db else []
         self.event_rows = self.db.events() if self.db else []
         if query:
             self.event_rows = [r for r in self.event_rows if query.casefold() in " ".join(str(v) for v in r.values()).casefold()]
@@ -572,6 +736,8 @@ class App:
         post = self._selected_post()
         if post:
             text = f"{post.get('name', '')}（{post.get('uin', '')}）  {post.get('time', '')}\n\n{post.get('text', '')}"
+            if post.get("text_truncated"):
+                text += "\n\n提示：说说列表只返回了部分长文，当前正文可能不完整。"
             for key, label in (("comments", "评论"), ("likes", "点赞"), ("files", "本地媒体")):
                 if post.get(key):
                     text += f"\n\n{label}\n{post[key]}"
@@ -598,15 +764,26 @@ class App:
         if not rows:
             messagebox.showinfo("导出", "当前列表没有数据。", parent=self.root)
             return
-        path = filedialog.asksaveasfilename(parent=self.root, title="导出当前列表", defaultextension=".csv", filetypes=[("CSV（Excel 可打开）", "*.csv")], initialfile=("好友权限", "动态归档", "变化历史")[index] + ".csv")
+        path = filedialog.asksaveasfilename(parent=self.root, title="导出当前列表", defaultextension=".csv", filetypes=[("CSV（Excel 可打开）", "*.csv")], initialdir=str(self.db.export_dir()), initialfile=("好友权限", "动态归档", "变化历史")[index] + ".csv")
         if path:
             from archive import export
             try:
                 export(Path(path), rows)
+                self.db.remember_export(Path(path))
             except OSError:
                 messagebox.showerror("导出失败", "文件无法写入，请检查路径或关闭占用文件的程序。", parent=self.root)
             else:
                 self.status_var.set("列表已导出为 CSV，可用 Excel 打开")
+
+    def open_export_dir(self):
+        if not self.db:
+            return
+        try:
+            folder = Path(self.db.export_dir())
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(folder))
+        except OSError:
+            messagebox.showerror("打开目录失败", "目录无法打开，请检查路径和访问权限。", parent=self.root)
 
     def _close(self):
         self.closed = True

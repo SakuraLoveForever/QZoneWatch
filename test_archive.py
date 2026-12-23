@@ -160,6 +160,60 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.store.events()[0]["name"], "小明")
         self.assertEqual(self.store.events()[0]["event"], "对等限制结果尚未确认")
 
+    def test_export_folder_is_persistent_isolated_and_falls_back(self):
+        self.assertEqual(self.store.export_dir(), self.store.root)
+        target = self.root / "exports" / "list.csv"
+        with self.assertRaises(ValueError):
+            self.store.remember_export(target)
+        export(target, [{"QQ": "20001"}])
+        self.store.remember_export(target)
+        reopened = Archive(self.root, "10001")
+        other = Archive(self.root, "10002")
+        try:
+            self.assertEqual(reopened.export_dir(), target.parent)
+            self.assertEqual(other.export_dir(), other.root)
+            target.unlink()
+            target.parent.rmdir()
+            self.assertEqual(reopened.export_dir(), reopened.root)
+        finally:
+            reopened.close()
+            other.close()
+
+    def test_mood_boundary_persists_per_friend_and_account(self):
+        self.store.save(self.post())
+        self.assertEqual(self.store.mood_boundary("20001"), "")
+        self.store.remember_mood_boundary("20001", "20001:post1")
+        reopened = Archive(self.root, "10001")
+        other = Archive(self.root, "10002")
+        try:
+            self.assertEqual(reopened.mood_boundary("20001"), "20001:post1")
+            self.assertEqual(reopened.mood_boundary("20002"), "")
+            self.assertEqual(other.mood_boundary("20001"), "")
+        finally:
+            reopened.close()
+            other.close()
+
+    def test_media_validation_retries_zero_byte_files_and_counts_current_urls(self):
+        current = self.post(media=["https://qpic.cn/a.jpg"])
+        self.store.save(current, lambda url, path: path.write_bytes(b"image"))
+        self.assertEqual(self.store.pending_media("20001", current["id"]), 0)
+        stored = Path(self.store.posts()[0]["files"][0])
+        stored.write_bytes(b"")
+        self.assertEqual(self.store.pending_media("20001", current["id"]), 1)
+        self.assertEqual(self.store.posts()[0]["files"], [])
+        self.assertEqual(self.store.stats()["media_pending"], 1)
+        calls = []
+        def download(url, path):
+            calls.append(url)
+            path.write_bytes(b"fixed")
+        self.store.save(current, download)
+        self.assertEqual(calls, current["media"])
+        self.assertEqual(self.store.pending_media("20001", current["id"]), 0)
+        # Removed historical attachments do not become failures for the current post.
+        self.store.save(self.post(media=[]))
+        stored.unlink()
+        self.assertEqual(self.store.pending_media("20001", current["id"]), 0)
+
     def test_blocked_download_does_not_block_archive_reads_or_metadata_writes(self):
         started, release, finished = threading.Event(), threading.Event(), threading.Event()
         errors = []

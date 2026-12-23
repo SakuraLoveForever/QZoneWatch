@@ -32,6 +32,14 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def _file_present(value):
+    try:
+        path = Path(value) if value else None
+        return path is not None and path.is_file() and path.stat().st_size > 0
+    except (OSError, ValueError):
+        return False
+
+
 def _accessible(state):
     return state in {"开放", "空"}
 
@@ -138,6 +146,51 @@ class Archive:
             row = self._db.execute("SELECT name FROM friends WHERE uin=?", (uin,)).fetchone()
             self._event(uin, row["name"] if row else uin, str(message))
 
+    def export_dir(self):
+        """Return the account's last successful export folder, or its archive folder."""
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key='export_dir'").fetchone()
+        if row:
+            try:
+                folder = Path(row["value"])
+                if folder.is_dir():
+                    return folder
+            except (OSError, ValueError):
+                pass
+        return self.root
+
+    def remember_export(self, path):
+        path = Path(path).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError("导出文件不存在，未记录目录")
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('export_dir',?)",
+                             (str(path.parent),))
+
+    def mood_boundary(self, uin):
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key=?", ("mood_boundary:" + _qq(uin),)).fetchone()
+            return row["value"] if row else ""
+
+    def remember_mood_boundary(self, uin, postid):
+        if not isinstance(postid, str) or not postid:
+            raise ValueError("说说边界 ID 无效")
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                             ("mood_boundary:" + _qq(uin), postid))
+
+    def pending_media(self, uin, postid):
+        """Count this post's current media URLs without a valid local file."""
+        with self._lock:
+            row = self._db.execute("SELECT payload FROM posts WHERE uin=? AND id=?",
+                                   (_qq(uin), str(postid))).fetchone()
+            if row is None:
+                raise ValueError("说说尚未保存，无法核对媒体")
+            expected = set(json.loads(row["payload"]).get("media", []))
+            files = {item["url"]: item["file"] for item in self._db.execute(
+                "SELECT url,file FROM media WHERE uin=? AND postid=?", (_qq(uin), str(postid)))}
+            return sum(not _file_present(files.get(url)) for url in expected)
+
     def save(self, post, download=None):
         payload = dict(post)
         uin = _qq(payload["uin"])
@@ -167,7 +220,7 @@ class Archive:
             with self._lock:
                 pending = self._db.execute("SELECT * FROM media WHERE uin=? AND postid=?", (uin, postid)).fetchall()
             for item in pending:
-                if item["file"] and Path(item["file"]).is_file():
+                if _file_present(item["file"]):
                     continue
                 suffix = Path(urlsplit(item["url"]).path).suffix.lower()
                 if suffix not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".mp3", ".m4a"}:
@@ -221,7 +274,7 @@ class Archive:
                     continue
                 item["files"] = [m["file"] for m in self._db.execute(
                     "SELECT file FROM media WHERE uin=? AND postid=? AND file!='' ORDER BY rowid", (row["uin"], row["id"]))
-                    if Path(m["file"]).is_file()]
+                    if _file_present(m["file"])]
                 result.append(item)
             return sorted(result, key=lambda p: (p.get("time", ""), p["id"]), reverse=True)
 
@@ -233,7 +286,7 @@ class Archive:
         with self._lock:
             friends = self.friends()
             media = self._db.execute("SELECT file FROM media").fetchall()
-            media_count = sum(bool(r["file"]) and Path(r["file"]).is_file() for r in media)
+            media_count = sum(_file_present(r["file"]) for r in media)
             return {"friends": len(friends), "starred": sum(f["star"] for f in friends),
                     "restricted": sum(f["status"] in {"拒绝访问", "部分开放"} for f in friends),
                     "pending": sum(f["status"] in {"待复查", "待检测"} for f in friends),

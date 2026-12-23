@@ -18,6 +18,7 @@ from app import App, STATES
 class FakeArchive:
     def __init__(self, root, account):
         self.root = root
+        self.export_path = Path(root)
         self.account = account
         self.rows = [{"uin": "12345", "name": "测试好友", "star": False, "status": "待检测", "time": "", **{s: "未知" for s in STATES}}]
         self.records = []
@@ -27,8 +28,14 @@ class FakeArchive:
     def friends(self, query=""):
         return [dict(r) for r in self.rows if query in r["uin"] or query in r["name"]]
 
-    def posts(self, query=""):
-        return [dict(p) for p in self.saved if query in p["uin"] or query in p["text"]]
+    def posts(self, query="", uin=""):
+        return [dict(p) for p in self.saved if (not uin or p["uin"] == uin) and (query in p["uin"] or query in p["text"])]
+
+    def export_dir(self):
+        return self.export_path
+
+    def remember_export(self, path):
+        self.export_path = Path(path).parent
 
     def events(self):
         return list(self.notes)
@@ -234,7 +241,9 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.ui.friend_tree.get_children(), ())
         self.root.geometry("1000x680")
         self.root.update()
-        self.assertGreater(self.ui.notebook.winfo_height(), 200)
+        self.assertGreater(self.ui.notebook.winfo_height(), 100)
+        self.assertLessEqual(self.ui.cancel_button.winfo_rooty() + self.ui.cancel_button.winfo_height(), self.root.winfo_rooty() + self.root.winfo_height())
+        self.assertGreater(self.ui.cancel_button.winfo_height(), 20)
         self.root.geometry("1440x900")
         self.root.update()
         self.assertGreater(self.ui.notebook.winfo_width(), 1300)
@@ -256,6 +265,150 @@ class DesktopTests(unittest.TestCase):
         self.ui.db.rows[0].update({s: "开放" for s in STATES})
         self.ui._refresh()
         self.assertEqual(self.ui.card_values["pending"].get(), "0")
+
+    def test_open_export_dir_and_success_remembers_destination(self):
+        self.ui.open_account("123456")
+        with patch("app.os.startfile") as opener:
+            self.ui.open_export_dir()
+        opener.assert_called_once_with(str(Path(self.tmp.name)))
+        destination = Path(self.tmp.name) / "exports" / "friends.csv"
+        destination.parent.mkdir()
+        with patch("app.filedialog.asksaveasfilename", return_value=str(destination)) as dialog:
+            self.ui.export()
+        self.assertEqual(self.ui.db.export_dir(), destination.parent)
+        self.assertEqual(dialog.call_args.kwargs["initialdir"], self.tmp.name)
+        self.assertTrue(destination.exists())
+        with patch("app.os.startfile") as opener:
+            self.ui.open_export_dir()
+        opener.assert_called_once_with(str(destination.parent))
+
+    def test_friend_double_click_filters_exact_account(self):
+        self.ui.open_account("123456")
+        self.ui.db.saved = [{"uin": "12345", "text": "first"}, {"uin": "912345", "text": "12345"}]
+        self.ui.friend_tree.selection_set("0")
+        self.ui.friend_posts()
+        self.assertEqual([p["uin"] for p in self.ui.post_rows], ["12345"])
+        self.ui.search()
+        self.assertEqual(len(self.ui.post_rows), 2)
+
+    def test_mood_dialog_defaults_all_and_requires_confirmation(self):
+        self.login()
+        self.ui.friend_tree.selection_set("0")
+        self.ui.open_mood_dialog()
+        self.root.update()
+        self.assertEqual(self.ui.mood_mode_var.get(), "all")
+        self.assertFalse(self.ui.busy)
+        with patch("app.messagebox.askyesno", return_value=False):
+            self.assertFalse(self.ui.start_moods(self.ui.friend_rows))
+        self.assertIsNone(self.ui.mood_queue)
+        self.assertEqual(str(self.ui.mood_start_button.cget("state")), "normal")
+        for button in (self.ui.mood_start_button, self.ui.mood_pause_button, self.ui.mood_skip_button, self.ui.mood_stop_button):
+            self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), self.ui._mood_window.winfo_rooty() + self.ui._mood_window.winfo_height())
+
+    def test_mood_controls_queue_order_options_and_no_concurrent_network(self):
+        self.login()
+        self.ui.db.rows.append({"uin": "56789", "name": "second", "star": False})
+        self.ui._refresh()
+        self.ui.open_mood_dialog(True)
+        self.ui.mood_mode_var.set("incremental")
+        entered = threading.Event()
+        def run(client, db, rows, stop, report, **options):
+            entered.set()
+            report("正在读取第一个好友")
+            stop.wait(2)
+            return "done"
+        runner = Mock()
+        runner.run.side_effect = run
+        factory = Mock(return_value=runner)
+        with patch.dict(sys.modules, {"moods": types.SimpleNamespace(MoodQueue=factory)}):
+            with patch("app.messagebox.askyesno", return_value=True):
+                self.assertTrue(self.ui.start_moods(self.ui.friend_rows))
+            self.assertTrue(entered.wait(1))
+            self.ui.sync_friends()
+            self.client.friends.assert_not_called()
+            self.ui.pause_moods()
+            runner.pause.assert_called_once()
+            self.assertEqual(self.ui.mood_pause_button.cget("text"), "继续")
+            self.ui.skip_moods()
+            runner.skip.assert_called_once()
+            self.ui.pause_moods()
+            runner.resume.assert_called_once()
+            self.ui.cancel()
+            self.finish()
+        args = runner.run.call_args
+        self.assertEqual([r["uin"] for r in args.args[2]], ["12345", "56789"])
+        self.assertEqual(args.kwargs, {"limit": 0, "media": True, "incremental": True})
+        self.assertIsNone(self.ui.mood_queue)
+        self.assertEqual(str(self.ui.mood_start_button.cget("state")), "normal")
+        self.assertFalse(self.ui.reciprocal_var.get())
+
+    def test_recent_mood_limit_validation_and_selected_scope(self):
+        self.login()
+        self.ui.db.rows.append({"uin": "56789", "name": "second", "star": False})
+        self.ui._refresh()
+        self.ui.friend_tree.selection_set("1")
+        self.ui.open_mood_dialog()
+        self.ui.mood_mode_var.set("recent")
+        self.ui.mood_count_var.set(0)
+        with patch("app.messagebox.showinfo") as info:
+            self.assertFalse(self.ui.start_moods(self.ui._selected_friends()))
+        info.assert_called_once()
+        runner = Mock()
+        runner.run.return_value = "completed"
+        self.ui.mood_count_var.set(7)
+        with patch.dict(sys.modules, {"moods": types.SimpleNamespace(MoodQueue=lambda: runner)}):
+            with patch("app.messagebox.askyesno", return_value=True):
+                self.ui.start_moods(self.ui._selected_friends())
+            self.finish()
+        self.assertEqual([r["uin"] for r in runner.run.call_args.args[2]], ["56789"])
+        self.assertEqual(runner.run.call_args.kwargs["limit"], 7)
+        self.assertFalse(runner.run.call_args.kwargs["incremental"])
+
+    def test_mood_dialog_account_change_closes_old_selection(self):
+        self.login()
+        self.ui.friend_tree.selection_set("0")
+        self.ui.open_mood_dialog()
+        old = self.ui._mood_window
+        self.ui.open_account("556677")
+        self.assertIsNone(self.ui._mood_window)
+        self.assertFalse(old.winfo_exists())
+        self.assertFalse(self.ui._online())
+
+    def test_long_name_mood_dialog_controls_visible_at_minimum_size(self):
+        self.login()
+        self.ui.db.rows[0]["name"] = "好友长备注" * 40
+        self.ui._refresh()
+        self.ui.friend_tree.selection_set("0")
+        self.ui.open_mood_dialog()
+        self.ui._mood_window.geometry("540x450")
+        self.root.update()
+        window = self.ui._mood_window
+        for button in (self.ui.mood_start_button, self.ui.mood_pause_button, self.ui.mood_skip_button, self.ui.mood_stop_button):
+            self.assertGreater(button.winfo_height(), 20)
+            self.assertGreaterEqual(button.winfo_rootx(), window.winfo_rootx())
+            self.assertLessEqual(button.winfo_rootx() + button.winfo_width(), window.winfo_rootx() + window.winfo_width())
+            self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), window.winfo_rooty() + window.winfo_height())
+
+    def test_truncated_mood_displays_warning(self):
+        self.ui.open_account("123456")
+        self.ui.db.saved = [{"uin": "12345", "text": "partial", "text_truncated": True}]
+        self.ui._refresh()
+        self.ui.post_tree.selection_set("0")
+        self.ui.show_post()
+        self.assertIn("当前正文可能不完整", self.ui.detail.get("1.0", "end"))
+
+    def test_mood_settings_prevent_scheduled_archive_race(self):
+        self.login()
+        self.ui.friend_tree.selection_set("0")
+        self.ui.open_mood_dialog()
+        self.ui.timer_var.set(True)
+        self.ui._timer_seconds = 60
+        self.ui._next_run = 0
+        self.ui._tick()
+        self.assertFalse(self.ui.busy)
+        self.client.feed.assert_not_called()
+        self.ui.timer_var.set(False)
+        self.ui._cancel_timer()
 
 
 if __name__ == "__main__":

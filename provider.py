@@ -249,6 +249,102 @@ def _html_posts(markup):
     return [post for node in cards(tree.root) if (post := _card_post(node))]
 
 
+def _mood_text(item):
+    parts = item.get("conlist")
+    if isinstance(parts, list) and parts:
+        text = []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            content = part.get("con", part.get("content", ""))
+            if part.get("type") in (2, "2") and str(part.get("uin") or "") not in ("", "0"):
+                text.append("@" + str(part.get("nick") or part.get("name") or part["uin"]))
+            else:
+                text.append(str(content or ""))
+        return "".join(text).strip()
+    return str(item.get("content") or item.get("con") or "").strip()
+
+
+def _mood_media(item):
+    urls = []
+    def add(value):
+        if not isinstance(value, str) or not value.strip():
+            return False
+        try:
+            url = _media_url(value)
+        except (ProviderError, ValueError):
+            return False
+        if url not in urls:
+            urls.append(url)
+        return True
+    for category in ("pic", "video", "voice"):
+        records = item.get(category) or []
+        if not isinstance(records, list):
+            continue
+        for media in records:
+            if not isinstance(media, dict):
+                continue
+            if category == "pic":
+                video = media.get("video_info")
+                if isinstance(video, dict):
+                    for key in ("play_url", "video_url", "url3", "url2", "url1", "url"):
+                        if add(video.get(key)):
+                            break
+                keys = ("origin_url", "raw", "o_url", "url3", "url2", "url1", "url", "custom_url")
+            else:
+                keys = ("play_url", "video_url", "url3", "url2", "url1", "url", "voiceUrl", "voice_url")
+            for key in keys:
+                if add(media.get(key)):
+                    break
+    return urls
+
+
+def _mood_comments(records, depth=0):
+    if not isinstance(records, list) or depth > 5:
+        return []
+    comments = []
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        comments.append({"id": str(item.get("tid") or item.get("commentid") or item.get("id") or ""),
+                         "uin": str(item.get("uin") or item.get("fuin") or ""),
+                         "name": str(item.get("name") or item.get("nick") or item.get("uinname") or ""),
+                         "time": _stamp(item.get("create_time") or item.get("created_time") or item.get("createTime")),
+                         "text": _mood_text(item), "media": _mood_media(item),
+                         "replies": _mood_comments(item.get("list_3") or item.get("list_2"), depth+1)})
+    return comments
+
+
+def _mood_post(item, owner, nickname):
+    tid = item.get("tid")
+    if not isinstance(tid, (str, int)) or isinstance(tid, bool) or not str(tid).strip():
+        raise ProviderError("说说缺少有效 ID，已停止本页处理")
+    text = _mood_text(item)
+    media = _mood_media(item)
+    original = item.get("rt_con")
+    if isinstance(original, dict):
+        original_text = _mood_text(original)
+        if original_text or item.get("rt_tid"):
+            name = str(item.get("rt_uinname") or item.get("rt_uin") or "原作者")
+            text += ("\n\n" if text else "") + "转发自 " + name + "\n" + (original_text or "原说说已删除或不可见")
+    if isinstance(item.get("rt_pic"), list):
+        media = list(dict.fromkeys(media + _mood_media({"pic": item["rt_pic"]})))
+    comments = _mood_comments(item.get("commentlist"))
+    liked = item.get("likemans", item.get("like_uin_info"))
+    likes = [{"uin": str(like.get("uin") or like.get("fuin") or ""),
+              "name": str(like.get("name") or like.get("nick") or "")}
+             for like in liked if isinstance(like, dict)] if isinstance(liked, list) else []
+    name = item.get("name") if str(item.get("uin") or owner) == owner else ""
+    post = {"id": owner + ":" + str(tid).strip(), "uin": owner, "name": str(name or nickname or owner),
+            "time": _stamp(item.get("created_time") or item.get("createdTime") or item.get("createTime")),
+            "text": text, "media": media,
+            "comments": {"count": _count(item.get("cmtnum")), "items": comments},
+            "likes": {"count": _count(item.get("likecount", item.get("likenum", item.get("like")))), "items": likes},
+            "pinned": any(item.get(key) in (True, 1, "1") for key in ("is_top", "istop", "isTop", "top")),
+            "text_truncated": item.get("has_more_con") in (True, 1, "1")}
+    return post
+
+
 class Client:
     def __init__(self, session=None):
         self.session = session or requests.Session()
@@ -434,6 +530,46 @@ class Client:
             except (ProviderError, ValueError, TypeError, AttributeError):
                 answer[name] = "未知"
         return answer
+
+    def mood_page(self, uin: str, pos: int, num: int = 20) -> tuple[list[dict], bool]:
+        """Read one newest-first page. Advance pos by requested num, including hidden slots.
+
+        Only the existing mood-list endpoint is used. A server-declared inaccessible
+        tail raises PermissionError so a partial archive cannot be marked complete.
+        """
+        if not isinstance(uin, str) or not re.fullmatch(r"[1-9][0-9]{4,11}", uin):
+            raise ValueError("QQ 号必须为 5 到 12 位数字")
+        if type(pos) is not int or pos < 0 or type(num) is not int or not 1 <= num <= 100:
+            raise ValueError("说说分页位置或数量无效")
+        result = self._query("taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6", {
+            "uin": uin, "ftype": "0", "sort": "0", "pos": str(pos), "num": str(num),
+            "replynum": "100", "callback": "shine_Callback", "code_version": "1", "format": "jsonp",
+            "need_private_comment": "1", "qzonetoken": self.qzonetoken,
+            "cgi_host": "https://taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6"})
+        state = _api_status(result)
+        if state == "拒绝":
+            raise PermissionError("当前账号没有权限查看该好友说说")
+        if state != "开放":
+            raise ProviderError("说说接口未返回可用数据，请稍后重试")
+        if "msglist" not in result:
+            raise ProviderError("说说列表格式发生变化，未当作抓取完成")
+        owner = result.get("usrinfo")
+        if not isinstance(owner, dict):
+            owner = {}
+        total = _count(owner.get("msgnum"))
+        records = result["msglist"]
+        if records is None or records == []:
+            if total is not None and total > pos:
+                raise PermissionError("较早的说说被封存或不可见，已保留抓到的内容")
+            if records is None and total is None:
+                raise ProviderError("说说列表为空但缺少结束依据，未当作抓取完成")
+            return [], False
+        if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+            raise ProviderError("说说列表格式发生变化，未当作抓取完成")
+        posts = [_mood_post(item, uin, owner.get("name")) for item in records]
+        posts.sort(key=lambda item: item["time"], reverse=True)
+        more = pos + num < total if total is not None else len(records) >= num
+        return posts, more
 
     def feed(self, page: int) -> list[dict]:
         if not isinstance(page, int) or page < 0 or page > 1000:
