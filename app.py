@@ -1,0 +1,629 @@
+"""QZoneWatch desktop. No network requests run until an explicit user action."""
+from __future__ import annotations
+
+import io
+import os
+from pathlib import Path
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+from typing import Callable
+
+from PIL import Image, ImageTk
+
+BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "QZoneWatch" / "data"
+STATES = ("主页", "说说", "相册", "留言板")
+RISK = "这些请求可能留下空间访客或动态浏览记录。当前无法保证无痕，也不能判断对方是否单独屏蔽了你。\n\n继续将访问对方空间接口，是否开始？"
+
+
+class App:
+    def __init__(self, root: tk.Tk, *, data: Path = DATA,
+                 client_factory: Callable | None = None, archive_factory: Callable | None = None):
+        self.root, self.data = root, Path(data)
+        self.client_factory, self.archive_factory = client_factory, archive_factory
+        self.client = None
+        self.db = None
+        self.account = ""
+        self.online_account = ""
+        self.busy = False
+        self.closed = False
+        self.stop = threading.Event()
+        self.messages: queue.Queue = queue.Queue()
+        self._pump_id = None
+        self._timer_id = None
+        self._next_run = 0.0
+        self._qr_window = None
+        self._qr_image = None
+        self.friend_rows = []
+        self.post_rows = []
+        self.event_rows = []
+        self.account_var = tk.StringVar()
+        self.search_var = tk.StringVar()
+        self.status_var = tk.StringVar(value="离线模式 · 请扫码登录或打开本地账号")
+        self.limit_var = tk.IntVar(value=5)
+        self.interval_var = tk.IntVar(value=30)
+        self.pages_var = tk.IntVar(value=5)
+        self.timer_var = tk.BooleanVar(value=False)
+        self.media_var = tk.BooleanVar(value=True)
+        self.only_star_var = tk.BooleanVar(value=False)
+        self.reciprocal_var = tk.BooleanVar(value=False)
+        self._style()
+        self._build()
+        self._refresh_accounts()
+        self._refresh()
+        self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self.root.bind("<Escape>", lambda _: self.cancel())
+        self.root.bind("<Control-f>", self._focus_search)
+        self._pump_id = self.root.after(80, self._pump)
+
+    def _style(self):
+        self.root.title("QZoneWatch · 空间归档与访问记录")
+        self.root.geometry("1220x810")
+        self.root.minsize(1000, 680)
+        self.root.configure(background="#f3f6fb")
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure(".", font=("Microsoft YaHei UI", 10), background="#f3f6fb", foreground="#25334a")
+        style.configure("TFrame", background="#f3f6fb")
+        style.configure("Card.TFrame", background="white")
+        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 23, "bold"), foreground="#20345c")
+        style.configure("Sub.TLabel", foreground="#64748b")
+        style.configure("Card.TLabel", background="white", foreground="#64748b")
+        style.configure("Number.TLabel", background="white", foreground="#2858b5", font=("Microsoft YaHei UI", 23, "bold"))
+        style.configure("TButton", padding=(13, 7), borderwidth=0)
+        style.configure("Accent.TButton", background="#2858b5", foreground="white")
+        style.map("Accent.TButton", background=[("active", "#1e4695"), ("disabled", "#9caac3")])
+        style.configure("TNotebook", borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(20, 10))
+        style.configure("Treeview", background="white", fieldbackground="white", rowheight=33, borderwidth=0)
+        style.configure("Treeview.Heading", background="#e9eef7", padding=(8, 8), font=("Microsoft YaHei UI", 10, "bold"))
+        style.map("Treeview", background=[("selected", "#dbe8ff")], foreground=[("selected", "#173a7b")])
+
+    def _build(self):
+        main = ttk.Frame(self.root, padding=(26, 20))
+        main.pack(fill="both", expand=True)
+        header = ttk.Frame(main)
+        header.pack(fill="x")
+        ttk.Label(header, text="QZoneWatch", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="空间归档与访问记录", style="Sub.TLabel").pack(side="left", padx=18, pady=(9, 0))
+        self.login_button = ttk.Button(header, text="扫码登录", style="Accent.TButton", command=self.login)
+        self.login_button.pack(side="right")
+        self.account_box = ttk.Combobox(header, textvariable=self.account_var, width=17, state="readonly")
+        self.account_box.pack(side="right", padx=10)
+        self.account_box.bind("<<ComboboxSelected>>", lambda _: self.open_account(self.account_var.get()))
+        ttk.Label(header, text="本地账号", style="Sub.TLabel").pack(side="right")
+        ttk.Label(main, text="权限检测可能留痕。拒绝访问只代表当前账号无法读取，无法判断是否被单独屏蔽。",
+                  foreground="#955b17", padding=(0, 12)).pack(fill="x")
+        cards = ttk.Frame(main)
+        cards.pack(fill="x", pady=(0, 15))
+        self.card_values = {}
+        for index, (key, name) in enumerate((("friends", "当前好友"), ("restricted", "存在明确拒绝"), ("pending", "待检测 / 复查"), ("posts", "已归档动态"), ("events", "变化记录"))):
+            cards.columnconfigure(index, weight=1)
+            card = ttk.Frame(cards, style="Card.TFrame", padding=(17, 12))
+            card.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 10, 0))
+            value = tk.StringVar(value="0")
+            self.card_values[key] = value
+            ttk.Label(card, textvariable=value, style="Number.TLabel").pack(anchor="w")
+            ttk.Label(card, text=name, style="Card.TLabel").pack(anchor="w")
+        toolbar = ttk.Frame(main)
+        toolbar.pack(fill="x", pady=(0, 12))
+        self.search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=30)
+        self.search_entry.pack(side="left")
+        self.search_entry.bind("<Return>", lambda _: self._refresh())
+        ttk.Button(toolbar, text="搜索", command=self._refresh).pack(side="left", padx=6)
+        ttk.Label(toolbar, text="备注、QQ号、动态关键词", style="Sub.TLabel").pack(side="left")
+        ttk.Button(toolbar, text="导出当前列表", command=self.export).pack(side="right")
+        self.notebook = ttk.Notebook(main)
+        self.notebook.pack(fill="both", expand=True)
+        friends = ttk.Frame(self.notebook, padding=(0, 12, 0, 0))
+        posts = ttk.Frame(self.notebook, padding=(0, 12, 0, 0))
+        events = ttk.Frame(self.notebook, padding=(0, 12, 0, 0))
+        self.notebook.add(friends, text="好友与权限")
+        self.notebook.add(posts, text="动态归档")
+        self.notebook.add(events, text="变化历史")
+        controls = ttk.Frame(friends)
+        controls.pack(fill="x", pady=(0, 10))
+        self.sync_button = ttk.Button(controls, text="更新好友名单", command=self.sync_friends)
+        self.sync_button.pack(side="left")
+        self.single_button = ttk.Button(controls, text="单人试测", command=lambda: self.probe(False))
+        self.single_button.pack(side="left", padx=6)
+        self.batch_button = ttk.Button(controls, text="检测当前列表", command=lambda: self.probe(True))
+        self.batch_button.pack(side="left")
+        ttk.Button(controls, text="关注 / 取消关注", command=self.toggle_star).pack(side="left", padx=6)
+        ttk.Label(controls, text="间隔（秒）").pack(side="left", padx=(16, 3))
+        ttk.Spinbox(controls, from_=5, to=120, textvariable=self.limit_var, width=5).pack(side="left")
+        ttk.Checkbutton(controls, text="仅看关注", variable=self.only_star_var, command=self._refresh).pack(side="right")
+        privacy_bar = ttk.Frame(friends)
+        privacy_bar.pack(fill="x", pady=(0, 9))
+        self.reciprocal_check = ttk.Checkbutton(privacy_bar, text="自动对等限制（仅本轮）", variable=self.reciprocal_var)
+        self.reciprocal_check.pack(side="left")
+        ttk.Label(privacy_bar, text="仅对主页与所有模块明确拒绝且复核通过的人设置空间禁止访问；不会自动解除。", style="Sub.TLabel").pack(side="left", padx=10)
+        self.friend_tree = self._tree(friends, ("star", "name", "uin", *STATES, "status", "time", "archived_posts", "last_post_time"),
+                                     ("关注", "备注", "QQ号", *STATES, "综合状态", "检测时间", "归档条数", "最新归档发布时间"),
+                                     (50, 140, 115, 65, 65, 65, 65, 110, 155, 85, 160))
+        self.friend_tree.bind("<Double-1>", self.friend_posts)
+        self.friend_tree.bind("<Return>", self.friend_posts)
+        pcontrols = ttk.Frame(posts)
+        pcontrols.pack(fill="x", pady=(0, 10))
+        self.archive_button = ttk.Button(pcontrols, text="归档最新动态", style="Accent.TButton", command=self.archive_now)
+        self.archive_button.pack(side="left")
+        ttk.Label(pcontrols, text="每次页数").pack(side="left", padx=(12, 3))
+        ttk.Spinbox(pcontrols, from_=1, to=100, textvariable=self.pages_var, width=5).pack(side="left")
+        ttk.Checkbutton(pcontrols, text="保存媒体", variable=self.media_var).pack(side="left", padx=10)
+        self.timer_check = ttk.Checkbutton(pcontrols, text="定时归档", variable=self.timer_var, command=self._toggle_timer)
+        self.timer_check.pack(side="left")
+        ttk.Spinbox(pcontrols, from_=10, to=1440, textvariable=self.interval_var, width=5).pack(side="left", padx=3)
+        ttk.Label(pcontrols, text="分钟 · 仅程序运行时生效", style="Sub.TLabel").pack(side="left")
+        panes = ttk.Panedwindow(posts, orient="vertical")
+        panes.pack(fill="both", expand=True)
+        upper = ttk.Frame(panes)
+        lower = ttk.Frame(panes)
+        panes.add(upper, weight=3)
+        panes.add(lower, weight=2)
+        self.post_tree = self._tree(upper, ("name", "uin", "time", "text"), ("好友", "QQ号", "发布时间", "内容"), (140, 110, 160, 600))
+        self.post_tree.bind("<<TreeviewSelect>>", self.show_post)
+        detail_frame = ttk.Frame(lower)
+        detail_frame.pack(fill="both", expand=True)
+        self.detail = tk.Text(detail_frame, height=6, wrap="word", state="disabled", background="white", foreground="#25334a", relief="flat", padx=12, pady=10, font=("Microsoft YaHei UI", 10))
+        detail_scroll = ttk.Scrollbar(detail_frame, orient="vertical", command=self.detail.yview)
+        self.detail.configure(yscrollcommand=detail_scroll.set)
+        detail_scroll.pack(side="right", fill="y")
+        self.detail.pack(fill="both", expand=True)
+        ttk.Button(lower, text="打开此动态的本地媒体", command=self.open_media).pack(anchor="e", pady=5)
+        ttk.Label(events, text="检测时间仅表示观察到变化的时间。列表消失和动态不可见均不能单独证明被删除或屏蔽。", style="Sub.TLabel").pack(anchor="w", pady=(0, 10))
+        self.event_tree = self._tree(events, ("time", "name", "uin", "event"), ("观察时间", "好友", "QQ号", "变化"), (170, 140, 110, 600))
+        bottom = ttk.Frame(main)
+        bottom.pack(fill="x", pady=(13, 0))
+        self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=110)
+        self.progress.pack(side="left", padx=(0, 12))
+        ttk.Label(bottom, textvariable=self.status_var, style="Sub.TLabel").pack(side="left", fill="x", expand=True)
+        self.cancel_button = ttk.Button(bottom, text="停止任务", command=self.cancel, state="disabled")
+        self.cancel_button.pack(side="right")
+
+    @staticmethod
+    def _tree(parent, columns, headings, widths):
+        holder = ttk.Frame(parent)
+        holder.pack(fill="both", expand=True)
+        holder.rowconfigure(0, weight=1)
+        holder.columnconfigure(0, weight=1)
+        tree = ttk.Treeview(holder, columns=columns, show="headings", selectmode="extended")
+        for col, heading, width in zip(columns, headings, widths):
+            tree.heading(col, text=heading)
+            tree.column(col, width=width, minwidth=50, stretch=col in ("name", "text", "event"))
+        vs = ttk.Scrollbar(holder, orient="vertical", command=tree.yview)
+        hs = ttk.Scrollbar(holder, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        vs.grid(row=0, column=1, sticky="ns")
+        hs.grid(row=1, column=0, sticky="ew")
+        return tree
+
+    def _focus_search(self, _=None):
+        self.search_entry.focus_set()
+        self.search_entry.selection_range(0, "end")
+        return "break"
+
+    def _refresh_accounts(self):
+        accounts = sorted(p.name for p in self.data.glob("*") if p.is_dir() and p.name.isdigit() and (p / "archive.sqlite3").exists())
+        self.account_box.configure(values=accounts)
+
+    def open_account(self, account):
+        if self.busy:
+            self.account_var.set(self.account)
+            return
+        if not account.isdigit():
+            return
+        if self.archive_factory is None:
+            from archive import Archive
+            self.archive_factory = Archive
+        self.db = self.archive_factory(self.data, account)
+        self.account = account
+        self.account_var.set(account)
+        self.timer_var.set(False)
+        self._cancel_timer()
+        self.search_var.set("")
+        self.status_var.set(f"本地账号 {account} · " + ("已登录" if self._online() else "离线浏览"))
+        self._refresh_accounts()
+        self._refresh()
+
+    def _online(self):
+        return self.client is not None and bool(self.account) and self.online_account == self.account
+
+    def _controls(self):
+        network_state = "normal" if self._online() and not self.busy else "disabled"
+        for button in (self.sync_button, self.single_button, self.batch_button, self.archive_button, self.timer_check, self.reciprocal_check):
+            button.configure(state=network_state)
+        self.login_button.configure(state="disabled" if self.busy else "normal")
+        self.account_box.configure(state="disabled" if self.busy else "readonly")
+        self.cancel_button.configure(state="normal" if self.busy else "disabled")
+
+    def _start(self, label, work, on_done=None):
+        if self.busy or self.closed:
+            return False
+        self.busy = True
+        self.stop = threading.Event()
+        stop = self.stop
+        self.status_var.set(label)
+        self.progress.start(16)
+        self._controls()
+
+        def run():
+            result = None
+            error = None
+            try:
+                result = work(stop)
+            except Exception as exc:
+                # Exceptions may contain request URLs or cookies. Never display their text.
+                error = type(exc).__name__
+            self.messages.put(("done", (result, error, on_done, stop.is_set())))
+
+        threading.Thread(target=run, daemon=True, name="qzone-task").start()
+        return True
+
+    def _pump(self):
+        if self.closed:
+            return
+        try:
+            while True:
+                kind, payload = self.messages.get_nowait()
+                if kind == "status":
+                    self.status_var.set(payload)
+                elif kind == "qr":
+                    self._show_qr(payload)
+                elif kind == "done":
+                    result, error, on_done, cancelled = payload
+                    self.busy = False
+                    self.progress.stop()
+                    self._hide_qr()
+                    if cancelled:
+                        self.status_var.set("任务已停止 · 已保存的结果保留")
+                    elif error:
+                        if error == "SessionExpired":
+                            self.online_account = ""
+                            self.timer_var.set(False)
+                            self._cancel_timer()
+                            self.status_var.set("登录已过期，请重新扫码")
+                        else:
+                            self.status_var.set(f"任务失败（{error}）· 本地已保存数据仍可浏览")
+                    elif on_done:
+                        on_done(result)
+                    else:
+                        self.status_var.set(str(result or "任务完成"))
+                    self._refresh()
+        except queue.Empty:
+            pass
+        self._pump_id = self.root.after(80, self._pump)
+
+    def login(self):
+        if self.busy:
+            return
+        if self.client_factory is None:
+            from provider import Client
+            self.client_factory = Client
+        client = self.client_factory()
+
+        def work(stop):
+            return client.login(lambda png: self.messages.put(("qr", png)), stop)
+
+        def done(account):
+            if not str(account).isdigit():
+                self.status_var.set("扫码未完成，请重试")
+                return
+            self.client = client
+            self.online_account = str(account)
+            self.open_account(str(account))
+            self.status_var.set("登录成功 · 可手动更新好友名单；检测和归档需单独开始")
+
+        self._start("等待扫码登录…", work, done)
+
+    def _show_qr(self, png):
+        if self.stop.is_set():
+            return
+        try:
+            image = Image.open(io.BytesIO(png))
+            factor = max(1, 333 // max(image.size))
+            if factor > 1:
+                image = image.resize((image.width * factor, image.height * factor), Image.Resampling.NEAREST)
+            elif max(image.size) > 333:
+                image.thumbnail((333, 333), Image.Resampling.NEAREST)
+            self._qr_image = ImageTk.PhotoImage(image)
+        except Exception:
+            self.status_var.set("二维码显示失败，请停止后重试")
+            return
+        if self._qr_window is None:
+            self._qr_window = tk.Toplevel(self.root)
+            self._qr_window.title("手机 QQ 扫码登录")
+            self._qr_window.resizable(False, False)
+            self._qr_window.transient(self.root)
+            self._qr_label = ttk.Label(self._qr_window, padding=20)
+            self._qr_label.pack()
+            ttk.Label(self._qr_window, text="使用手机 QQ 扫码并确认登录", padding=(20, 0, 20, 15)).pack()
+            self._qr_window.protocol("WM_DELETE_WINDOW", self.cancel)
+        self._qr_label.configure(image=self._qr_image)
+
+    def _hide_qr(self):
+        if self._qr_window is not None:
+            self._qr_window.destroy()
+            self._qr_window = None
+            self._qr_image = None
+
+    def sync_friends(self):
+        if not self._online() or self.busy:
+            return
+        client, db = self.client, self.db
+
+        def work(stop):
+            friends = client.friends()
+            if stop.is_set():
+                return "已停止"
+            db.sync(friends)
+            return f"好友名单已更新 · {len(friends)} 位好友"
+
+        self._start("正在更新好友名单…", work)
+
+    def _selected_friends(self):
+        return [self.friend_rows[int(i)] for i in self.friend_tree.selection()]
+
+    def probe(self, all_friends=False):
+        if not self._online() or self.busy:
+            return
+        rows = list(self.friend_rows) if all_friends else self._selected_friends()[:1]
+        if not rows:
+            messagebox.showinfo("选择好友", "请先更新好友名单，并选择需要试测的好友。", parent=self.root)
+            return
+        if not messagebox.askyesno("确认可能留下访客记录", f"即将检测 {len(rows)} 位好友。\n\n{RISK}", default="no", parent=self.root):
+            return
+        reciprocate = bool(self.reciprocal_var.get())
+        if reciprocate and not messagebox.askyesno("确认直接修改自己的空间权限", "本轮将对主页及所有模块均明确拒绝、并通过复核的好友，直接加入自己 QQ 空间的禁止访问名单。此操作不删除 QQ 好友，也不会自动解除限制。\n\n是否授权本轮执行？", default="no", parent=self.root):
+            return
+        try:
+            delay = max(5, min(120, int(self.limit_var.get())))
+        except (ValueError, tk.TclError):
+            messagebox.showinfo("检查间隔", "请输入 5 到 120 秒的检测间隔。", parent=self.root)
+            return
+        client, db = self.client, self.db
+        before = len(db.events())
+        self.reciprocal_var.set(False)
+
+        def work(stop):
+            count = 0
+            for row in rows:
+                if stop.is_set():
+                    break
+                self.messages.put(("status", f"检测 {count + 1}/{len(rows)} · {row['name']}（{row['uin']}）"))
+                states = client.probe(row["uin"], stop=stop)
+                if stop.is_set():
+                    break
+                db.record(row["uin"], states)
+                if reciprocate and not stop.is_set():
+                    from privacy import reciprocate as apply_reciprocal
+                    outcome = apply_reciprocal(client, row["uin"], states, stop)
+                    if outcome:
+                        db.note(row["uin"], outcome)
+                count += 1
+                if count < len(rows) and stop.wait(delay):
+                    break
+            return count, max(0, len(db.events()) - before)
+
+        def done(result):
+            count, changes = result
+            self.status_var.set(f"检测完成 · {count} 位好友 · {changes} 条新变化；可在变化历史查看")
+
+        self._start("开始权限检测…", work, done)
+
+    def _archive_options(self):
+        try:
+            return max(1, min(100, int(self.pages_var.get()))), bool(self.media_var.get())
+        except (ValueError, tk.TclError):
+            messagebox.showinfo("检查页数", "请输入 1 到 100 的归档页数。", parent=self.root)
+            return None
+
+    def archive_now(self, *, scheduled=False):
+        if not self._online() or self.busy:
+            return False
+        options = self._archive_options()
+        if options is None:
+            return False
+        if not scheduled and not messagebox.askyesno("确认可能留下浏览记录", "将读取个人中心当前可见动态。\n\n" + RISK, default="no", parent=self.root):
+            return False
+        pages, media = options
+        client, db = self.client, self.db
+
+        def work(stop):
+            total = new = 0
+            def download_unless_cancelled(url, path):
+                if stop.is_set():
+                    raise InterruptedError("任务已停止")
+                return client.download(url, path)
+            for page in range(pages):
+                if stop.is_set():
+                    break
+                self.messages.put(("status", f"正在归档动态 · 第 {page + 1}/{pages} 页"))
+                posts = client.feed(page)
+                if not posts:
+                    break
+                for post in posts:
+                    if stop.is_set():
+                        break
+                    new += bool(db.save(post, download_unless_cancelled if media else None))
+                    total += 1
+                if page + 1 < pages and stop.wait(3):
+                    break
+            return f"归档完成 · 读取 {total} 条，新增 {new} 条；历史归档已保留"
+
+        return self._start("开始归档动态…", work)
+
+    def _toggle_timer(self):
+        if not self.timer_var.get():
+            self._cancel_timer()
+            return
+        if not self._online() or self.busy:
+            self.timer_var.set(False)
+            return
+        try:
+            minutes = int(self.interval_var.get())
+            if not 10 <= minutes <= 1440:
+                raise ValueError
+        except (ValueError, tk.TclError):
+            self.timer_var.set(False)
+            messagebox.showinfo("检查定时间隔", "请输入 10 到 1440 分钟。", parent=self.root)
+            return
+        if not messagebox.askyesno("启用定时归档", f"程序运行期间，每 {minutes} 分钟读取一次动态。可能留下浏览记录，并受账号风控影响。关闭程序后停止，不会建立后台计划任务。\n\n是否启用？", default="no", parent=self.root):
+            self.timer_var.set(False)
+            return
+        self._timer_seconds = minutes * 60
+        self._next_run = time.monotonic() + self._timer_seconds
+        self._timer_id = self.root.after(1000, self._tick)
+        self.status_var.set(f"定时归档已开启 · {minutes} 分钟后首次运行")
+
+    def _tick(self):
+        self._timer_id = None
+        if self.closed or not self.timer_var.get():
+            return
+        if time.monotonic() >= self._next_run and not self.busy:
+            if not self._online():
+                self.timer_var.set(False)
+                return
+            self.archive_now(scheduled=True)
+            self._next_run = time.monotonic() + self._timer_seconds
+        self._timer_id = self.root.after(1000, self._tick)
+
+    def _cancel_timer(self):
+        if self._timer_id is not None:
+            self.root.after_cancel(self._timer_id)
+            self._timer_id = None
+
+    def cancel(self):
+        self.stop.set()
+        self.timer_var.set(False)
+        self._cancel_timer()
+        self._hide_qr()
+        if self.busy:
+            self.status_var.set("正在停止 · 等待当前请求结束…")
+
+    def toggle_star(self):
+        if not self.db or self.busy:
+            return
+        for row in self._selected_friends():
+            self.db.star(row["uin"], not bool(row.get("star")))
+        self._refresh()
+
+    def friend_posts(self, _=None):
+        rows = self._selected_friends()
+        if rows:
+            self.search_var.set(rows[0]["uin"])
+            self.notebook.select(1)
+            self._refresh()
+
+    def _refresh(self):
+        query = self.search_var.get().strip()
+        self.friend_rows = self.db.friends(query) if self.db else []
+        if self.only_star_var.get():
+            self.friend_rows = [r for r in self.friend_rows if r.get("star")]
+        all_posts = self.db.posts() if self.db else []
+        activity = {}
+        for post in all_posts:
+            count, latest = activity.get(post.get("uin", ""), (0, ""))
+            activity[post.get("uin", "")] = (count + 1, max(latest, post.get("time", "")))
+        for row in self.friend_rows:
+            row["archived_posts"], row["last_post_time"] = activity.get(row["uin"], (0, ""))
+        self.post_rows = self.db.posts(query) if self.db else []
+        self.event_rows = self.db.events() if self.db else []
+        if query:
+            self.event_rows = [r for r in self.event_rows if query.casefold() in " ".join(str(v) for v in r.values()).casefold()]
+        for tree, rows in ((self.friend_tree, self.friend_rows), (self.post_tree, self.post_rows), (self.event_tree, self.event_rows)):
+            tree.delete(*tree.get_children())
+            for index, row in enumerate(rows):
+                if tree is self.friend_tree:
+                    values = ("★" if row.get("star") else "", row["name"], row["uin"], *(row.get(s, "待检测") for s in STATES), row.get("status", "待检测"), row.get("time", ""), row["archived_posts"], row["last_post_time"])
+                elif tree is self.post_tree:
+                    values = (row.get("name", ""), row.get("uin", ""), row.get("time", ""), str(row.get("text", "")).replace("\n", " ")[:250])
+                else:
+                    values = tuple(row.get(k, "") for k in ("time", "name", "uin", "event"))
+                tree.insert("", "end", iid=str(index), values=values)
+        friends = self.db.friends() if self.db else []
+        values = {
+            "friends": len(friends),
+            "restricted": sum(any(row.get(s) == "拒绝" for s in STATES) for row in friends),
+            "pending": sum(any(row.get(s) in ("未知", "待检测", "未检测", None, "") for s in STATES) for row in friends),
+            "posts": len(all_posts),
+            "events": len(self.db.events()) if self.db else 0,
+        }
+        for key, value in values.items():
+            self.card_values[key].set(str(value))
+        self._set_detail("")
+        self._controls()
+
+    def _set_detail(self, text):
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        self.detail.insert("1.0", text)
+        self.detail.configure(state="disabled")
+
+    def _selected_post(self):
+        selected = self.post_tree.selection()
+        return self.post_rows[int(selected[0])] if selected else None
+
+    def show_post(self, _=None):
+        post = self._selected_post()
+        if post:
+            text = f"{post.get('name', '')}（{post.get('uin', '')}）  {post.get('time', '')}\n\n{post.get('text', '')}"
+            for key, label in (("comments", "评论"), ("likes", "点赞"), ("files", "本地媒体")):
+                if post.get(key):
+                    text += f"\n\n{label}\n{post[key]}"
+            self._set_detail(text)
+
+    def open_media(self):
+        post = self._selected_post()
+        if not post or not post.get("files"):
+            messagebox.showinfo("本地媒体", "该动态暂无已下载媒体。可勾选保存媒体后重新归档。", parent=self.root)
+            return
+        base = (self.data / self.account).resolve()
+        for value in post["files"]:
+            path = Path(value).resolve()
+            if path.is_relative_to(base) and path.is_file():
+                os.startfile(str(path.parent))
+                return
+        messagebox.showinfo("本地媒体", "找不到该动态的本地媒体文件。", parent=self.root)
+
+    def export(self):
+        if not self.db:
+            return
+        index = self.notebook.index(self.notebook.select())
+        rows = (self.friend_rows, self.post_rows, self.event_rows)[index]
+        if not rows:
+            messagebox.showinfo("导出", "当前列表没有数据。", parent=self.root)
+            return
+        path = filedialog.asksaveasfilename(parent=self.root, title="导出当前列表", defaultextension=".csv", filetypes=[("CSV（Excel 可打开）", "*.csv")], initialfile=("好友权限", "动态归档", "变化历史")[index] + ".csv")
+        if path:
+            from archive import export
+            try:
+                export(Path(path), rows)
+            except OSError:
+                messagebox.showerror("导出失败", "文件无法写入，请检查路径或关闭占用文件的程序。", parent=self.root)
+            else:
+                self.status_var.set("列表已导出为 CSV，可用 Excel 打开")
+
+    def _close(self):
+        self.closed = True
+        self.stop.set()
+        self.timer_var.set(False)
+        self._cancel_timer()
+        if self._pump_id is not None:
+            self.root.after_cancel(self._pump_id)
+        self._hide_qr()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

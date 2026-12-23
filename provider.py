@@ -1,0 +1,556 @@
+"""QQ 空间只读请求适配器。接口可能留痕，调用前由界面确认。
+
+协议依据 qinjintian/qq-zone 与 2015winter/QZoneExporter 的公开请求形状，
+本文件独立实现。不调用点赞、发文、访问上报或访客删除接口。
+登录凭据仅保存在进程内存，错误信息不包含请求地址或响应原文。
+"""
+from __future__ import annotations
+
+import html
+import io
+import json
+import re
+import threading
+import time
+from datetime import datetime
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+import requests
+from PIL import Image
+
+BASE = "https://user.qzone.qq.com/proxy/domain/"
+LOGIN_CODES = {-3000, -4001, -87998}
+MAX_MEDIA = 128 * 1024 * 1024
+
+
+class ProviderError(RuntimeError):
+    pass
+
+
+class SessionExpired(ProviderError):
+    pass
+
+
+class Cancelled(ProviderError):
+    pass
+
+
+def _token(value: str, seed: int = 5381) -> int:
+    for character in value:
+        seed = (seed * 33 + ord(character)) & 0x7FFFFFFF
+    return seed
+
+
+def _decode_js(value: str) -> str:
+    def replace(match):
+        code = match.group(1)
+        if code.startswith(("x", "u")):
+            return chr(int(code[1:], 16))
+        return {"n": "\n", "r": "\r", "t": "\t"}.get(code, code)
+    return re.sub(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)", replace, value)
+
+
+def _field(raw: str, name: str) -> str:
+    match = re.search(r"(?:^|[,{}])\s*[\"']?" + re.escape(name) +
+                      r"[\"']?\s*:\s*(?:'((?:\\.|[^'\\])*)'|\"((?:\\.|[^\"\\])*)\"|(-?\d+))", raw, re.S)
+    if not match:
+        return ""
+    return _decode_js(next(value for value in match.groups() if value is not None))
+
+
+def _json(raw: str) -> dict:
+    raw = raw.strip().lstrip("\ufeff")
+    if not raw.startswith("{"):
+        match = re.fullmatch(r"[\w.$]+\s*\(\s*(\{.*\})\s*\)\s*;?", raw, re.S)
+        if not match:
+            raise ProviderError("接口返回格式无法识别，请稍后重试")
+        raw = match.group(1)
+    try:
+        result = json.loads(raw)
+    except (ValueError, TypeError):
+        raise ProviderError("接口返回格式无法识别，请稍后重试") from None
+    if not isinstance(result, dict):
+        raise ProviderError("接口返回格式无法识别，请稍后重试")
+    return result
+
+
+def _api_status(result: dict) -> str:
+    """只认明确拒绝。未知返回、空列表及 HTTP 错误均不能推断屏蔽。"""
+    layers = []
+    layer = result
+    while isinstance(layer, dict):
+        message = " ".join(str(layer.get(key) or "") for key in ("message", "msg"))
+        raw_code = layer.get("code", layer.get("ret"))
+        try:
+            code = int(raw_code) if raw_code is not None else None
+        except (ValueError, TypeError):
+            code = None
+        if raw_code is not None or message.strip():
+            layers.append((code, message))
+        data = layer.get("data")
+        layer = data.get("main") if isinstance(data, dict) else None
+    # 先检查全部层级，避免内层拒绝遮蔽外层登录失效或风控提示。
+    for code, message in layers:
+        if code in LOGIN_CODES or re.search(r"登录.{0,5}(?:失效|过期)|(?:请.{0,5}登录)|未登录", message):
+            raise SessionExpired("登录已失效，请重新扫码")
+    if any(any(term in message for term in ("频繁", "系统繁忙", "网络异常", "稍后重试", "稍后再试", "验证码", "安全验证", "风控", "操作过快")) for _, message in layers):
+        return "未知"
+    states = []
+    for code, message in layers:
+        if code == -4009 or any(term in message for term in ("无权访问", "没有权限", "无权限", "禁止访问", "不允许访问", "没有访问权限")):
+            states.append("拒绝")
+        else:
+            states.append("开放" if code == 0 else "未知")
+    if not states or "未知" in states:
+        return "未知"
+    return "拒绝" if "拒绝" in states else "开放"
+
+
+def _media_url(raw: str) -> str:
+    raw = html.unescape(raw.strip())
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    allowed = ("qpic.cn", "qq.com", "gtimg.cn", "gtimg.com", "video.qq.com", "qqvideo.tc.qq.com")
+    if (parsed.scheme not in ("http", "https") or parsed.username or parsed.password or
+            parsed.port not in (None, 80, 443) or not any(host == d or host.endswith("." + d) for d in allowed)):
+        raise ProviderError("媒体地址不在允许的腾讯域名范围内")
+    return parsed._replace(scheme="https").geturl()
+
+
+class _Node:
+    def __init__(self, tag="", attrs=()):
+        self.tag = tag
+        self.attrs = dict(attrs)
+        self.children = []
+
+    def has(self, *names):
+        return bool(set(self.attrs.get("class", "").split()) & set(names))
+
+    def walk(self, skip_nested=False):
+        yield self
+        for child in self.children:
+            if isinstance(child, _Node) and not (skip_nested and child.has("f-single", "f-repost", "f-forward")):
+                yield from child.walk(skip_nested)
+
+    def text(self):
+        if self.tag in ("script", "style"):
+            return ""
+        if self.tag == "img":
+            return self.attrs.get("alt", "")
+        return "".join(c.text() if isinstance(c, _Node) else c for c in self.children).strip()
+
+
+class _Tree(HTMLParser):
+    def __init__(self, markup):
+        super().__init__(convert_charrefs=True)
+        self.root = _Node()
+        self.stack = [self.root]
+        self.feed(markup)
+
+    def handle_starttag(self, tag, attrs):
+        node = _Node(tag, attrs)
+        self.stack[-1].children.append(node)
+        if tag not in ("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"):
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if self.stack[-1].tag == tag:
+            self.stack.pop()
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack)-1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, text):
+        self.stack[-1].children.append(text)
+
+
+def _stamp(value):
+    try:
+        return datetime.fromtimestamp(int(value)).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, TypeError, OverflowError, OSError):
+        return str(value or "")
+
+
+def _count(value):
+    try:
+        return max(0, int(value)) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _card_post(card, metadata=None):
+    metadata = metadata or {}
+    nodes = list(card.walk(skip_nested=True))
+    def attr(*keys):
+        for key in keys:
+            for node in nodes:
+                value = node.attrs.get(key)
+                if value:
+                    return value
+        return ""
+    owner = attr("data-uin") or str(metadata.get("uin") or metadata.get("opuin") or "")
+    key = attr("data-key", "data-feedkey", "data-fkey", "data-tid") or str(metadata.get("key") or metadata.get("tid") or "")
+    if not owner.isdigit() or not key:
+        return None
+    author = next((n.text() for n in nodes if n.has("f-name")), "")
+    text_nodes = [n for n in nodes if n.has("content", "f-ct-txt", "f-info-txt", "txt-box", "f-title")]
+    if not text_nodes:
+        text_nodes = [n for n in nodes if n.has("f-info")]
+    text = "\n".join(dict.fromkeys(n.text() for n in text_nodes if n.text())) or str(metadata.get("content") or "")
+    media = []
+    for node in nodes:
+        if node.tag not in ("img", "video", "source"):
+            continue
+        raw_url = next((node.attrs[k] for k in ("data-originurl", "data-origin", "data-src", "src") if node.attrs.get(k)), "")
+        try:
+            url = _media_url(raw_url)
+            if not any(s in (urlparse(url).hostname or "") for s in ("qlogo", "qzonestyle")) and url not in media:
+                media.append(url)
+        except (ProviderError, ValueError):
+            continue
+    comments = []
+    for node in nodes:
+        if node.has("comments-item", "comment-item", "f-comment"):
+            parts = list(node.walk())
+            content = "\n".join(n.text() for n in parts if n.has("comment-content", "comments-content", "comments-content-text", "text"))
+            name = next((n.text() for n in parts if n.has("nickname", "comments-name")), "")
+            comments.append({"uin": node.attrs.get("data-uin", ""), "name": name, "text": content or node.text()})
+    comment_count = _count(attr("data-cmtnum", "data-cmtcount", "data-commentnum") or metadata.get("cmtnum"))
+    like_count = _count(attr("data-likecnt", "data-likenum", "data-like") or metadata.get("likecount"))
+    for node in nodes:
+        if node.tag == "a" and node.has("item"):
+            match = re.fullmatch(r"(赞|评论)\s*[（(](\d+)[)）]", node.text())
+            if match:
+                if match[1] == "赞":
+                    like_count = int(match[2])
+                else:
+                    comment_count = int(match[2])
+    liked = [{"uin": n.attrs.get("data-uin", ""), "name": n.text()} for n in nodes if n.has("like-user", "like-nick", "likes-name")]
+    return {"id": owner + ":" + key, "uin": owner, "name": attr("data-nickname", "data-name") or metadata.get("remark") or metadata.get("nickname") or author or owner, "time": _stamp(attr("data-abstime") or metadata.get("abstime") or metadata.get("feedstime")), "text": text, "media": media, "comments": {"count": comment_count, "items": comments}, "likes": {"count": like_count, "items": liked}}
+
+
+def _html_posts(markup):
+    tree = _Tree(markup)
+    def cards(node):
+        if node.has("f-single"):
+            yield node
+        else:
+            for child in node.children:
+                if isinstance(child, _Node):
+                    yield from cards(child)
+    return [post for node in cards(tree.root) if (post := _card_post(node))]
+
+
+class Client:
+    def __init__(self, session=None):
+        self.session = session or requests.Session()
+        self.session.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"})
+        self.uin = ""
+        self.qzonetoken = ""
+        self._cursor = {0: ("0", "")}
+
+    @property
+    def gtk(self):
+        return _token(self._cookie("p_skey"))
+
+    def _cookie(self, key: str) -> str:
+        candidates = [c.value for c in self.session.cookies if c.name == key]
+        return candidates[-1] if candidates else ""
+
+    def _get(self, url, **kwargs):
+        try:
+            response = self.session.get(url, timeout=(8, 25), allow_redirects=False, **kwargs)
+        except requests.RequestException:
+            raise ProviderError("网络请求失败，请检查连接或稍后重试") from None
+        return response
+
+    def _raw(self, endpoint, params) -> str:
+        if not self.uin or not self._cookie("p_skey"):
+            raise SessionExpired("请先扫码登录")
+        params = dict(params, g_tk=_token(self._cookie("p_skey")))
+        response = self._get(BASE + endpoint, params=params, headers={"Referer": f"https://user.qzone.qq.com/{self.uin}/infocenter", "Origin": "https://user.qzone.qq.com"})
+        try:
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = response.headers.get("Location", "")
+                if "login" in location:
+                    raise SessionExpired("登录已失效，请重新扫码")
+                raise ProviderError("接口发生重定向，请稍后重试")
+            if response.status_code in (401,):
+                raise SessionExpired("登录已失效，请重新扫码")
+            if response.status_code != 200:
+                raise ProviderError(f"接口请求未成功（HTTP {response.status_code}）")
+            if len(response.content) > 12 * 1024 * 1024:
+                raise ProviderError("接口响应过大，已停止处理")
+            response.encoding = "utf-8" if b"charset=gb" not in response.content[:500].lower() else "gb18030"
+            return response.text
+        finally:
+            response.close()
+
+    def _query(self, endpoint, params) -> dict:
+        result = _json(self._raw(endpoint, params))
+        _api_status(result)
+        return result
+
+    def login(self, show_qr, stop: threading.Event) -> str:
+        jump = "https://qzs.qq.com/qzone/v5/loginsucc.html?para=izone"
+        self.uin = ""
+        self.session.cookies.clear()
+        for refresh in range(5):
+            if stop.is_set():
+                raise Cancelled("登录已取消")
+            response = self._get("https://xui.ptlogin2.qq.com/cgi-bin/xlogin", params={"appid": "549000912", "daid": "5", "s_url": jump, "style": "22", "pt_no_auth": "0"})
+            response.close()
+            response = self._get("https://ssl.ptlogin2.qq.com/ptqrshow", params={"appid": "549000912", "e": "2", "l": "M", "s": "3", "d": "72", "v": "4", "t": str(time.time()), "daid": "5"})
+            try:
+                if response.status_code != 200 or len(response.content) > 1024 * 1024:
+                    raise ProviderError("二维码获取失败，请重试")
+                qr = response.content
+                Image.open(io.BytesIO(qr)).verify()
+            except (OSError, ValueError):
+                raise ProviderError("二维码图片无效，请重试") from None
+            finally:
+                response.close()
+            qrsig = self._cookie("qrsig")
+            if not qrsig:
+                raise ProviderError("二维码登录会话创建失败")
+            show_qr(qr)
+            for attempt in range(90):
+                if stop.wait(2):
+                    raise Cancelled("登录已取消")
+                response = self._get("https://ssl.ptlogin2.qq.com/ptqrlogin", params={"u1": jump, "ptqrtoken": _token(qrsig, 0), "ptredirect": "0", "h": "1", "t": "1", "g": "1", "from_ui": "1", "ptlang": "2052", "action": f"0-0-{int(time.time()*1000)}", "js_ver": "21010623", "js_type": "1", "login_sig": self._cookie("pt_login_sig"), "pt_uistyle": "40", "aid": "549000912", "daid": "5", "has_onekey": "1"})
+                try:
+                    fields = re.findall(r"'((?:\\.|[^'\\])*)'", response.text)
+                    if response.status_code != 200 or len(fields) < 3:
+                        raise ProviderError("扫码登录响应异常，请重试")
+                finally:
+                    response.close()
+                status = fields[0]
+                if status == "65":
+                    break
+                if status in ("66", "67"):
+                    continue
+                if status != "0":
+                    raise ProviderError("扫码登录未成功，请重试")
+                target = _decode_js(fields[2])
+                for _ in range(5):
+                    if stop.is_set():
+                        raise Cancelled("登录已取消")
+                    parsed = urlparse(target)
+                    host = parsed.hostname or ""
+                    if parsed.scheme != "https" or not (host == "qq.com" or host.endswith(".qq.com")) or parsed.username or parsed.password:
+                        raise ProviderError("登录跳转地址无效")
+                    response = self._get(target)
+                    try:
+                        next_url = response.headers.get("Location", "")
+                        redirect = response.status_code in (301, 302, 303, 307, 308)
+                    finally:
+                        response.close()
+                    if self._cookie("p_skey") or not redirect or not next_url:
+                        break
+                    target = urljoin(target, next_url)
+                self.uin = (self._cookie("p_uin") or self._cookie("uin")).lstrip("o0")
+                if not self.uin.isdigit() or not self._cookie("p_skey"):
+                    self.uin = ""
+                    raise ProviderError("登录凭据获取失败，请重新扫码")
+                # 仅打开自己的个人中心以取得 qzonetoken，不打开好友主页。
+                if stop.is_set():
+                    raise Cancelled("登录已取消")
+                response = self._get(f"https://user.qzone.qq.com/{self.uin}/infocenter")
+                try:
+                    token = re.search(r'g_qzonetoken\s*=\s*\(function\(\)\s*\{\s*try\s*\{\s*return\s*[\"\']([^\"\']+)', response.text)
+                    self.qzonetoken = token.group(1) if token else ""
+                finally:
+                    response.close()
+                self._cursor = {0: ("0", "")}
+                return self.uin
+        raise ProviderError("二维码多次过期，请重新发起登录")
+
+    def friends(self) -> dict[str, str]:
+        result = self._query("r.qzone.qq.com/cgi-bin/tfriend/friend_ship_manager.cgi", {"uin": self.uin, "do": "1", "fupdate": "1", "clean": "1", "format": "jsonp", "callback": "shine_Callback"})
+        if _api_status(result) != "开放":
+            raise ProviderError("好友名单接口未返回有效结果")
+        items = result.get("data", {}).get("items_list")
+        if not isinstance(items, list):
+            raise ProviderError("好友名单格式发生变化，请稍后重试")
+        return {str(item["uin"]): str(item.get("remark") or item.get("name") or item["uin"]) for item in items if isinstance(item, dict) and str(item.get("uin", "")).isdigit()}
+
+    def home(self, uin: str) -> str:
+        if not str(uin).isdigit():
+            raise ValueError("QQ 号必须为数字")
+        if not self.uin or not self._cookie("p_skey"):
+            raise SessionExpired("请先扫码登录")
+        try:
+            result = self._query("base.qzone.qq.com/cgi-bin/user/cgi_userinfo_get_all", {"uin": str(uin), "vuin": self.uin, "fupdate": "1", "rd": str(time.time()), "qzonetoken": self.qzonetoken})
+            state = _api_status(result)
+            if state == "拒绝" or state == "开放" and isinstance(result.get("data"), (dict, list)):
+                return state
+        except SessionExpired:
+            raise
+        except ProviderError:
+            pass
+        # 服务端未返回可靠结论时保留未知，不追加好友主页请求。
+        return "未知"
+
+    def probe(self, uin: str, stop: threading.Event | None = None) -> dict[str, str]:
+        if not str(uin).isdigit():
+            raise ValueError("QQ 号必须为数字")
+        def check_cancelled():
+            if stop is not None and stop.is_set():
+                raise Cancelled("权限检测已取消")
+        check_cancelled()
+        requests_to_make = {
+            "说说": ("taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6", {"uin": uin, "ftype": "0", "sort": "0", "pos": "0", "num": "1", "replynum": "0", "code_version": "1", "format": "jsonp", "callback": "shine_Callback"}),
+            "相册": ("photo.qzone.qq.com/fcgi-bin/fcg_list_album_v3", {"hostUin": uin, "uin": self.uin, "appid": "4", "format": "jsonp", "callback": "shine_Callback", "inCharset": "utf-8", "outCharset": "utf-8", "source": "qzone", "plat": "qzone", "notice": "0", "filter": "1", "pageStart": "0", "pageNum": "1", "mode": "2"}),
+            "留言板": ("m.qzone.qq.com/cgi-bin/new/get_msgb", {"uin": self.uin, "hostUin": uin, "start": "0", "num": "1", "format": "jsonp", "inCharset": "utf-8", "outCharset": "utf-8", "hostword": "0", "iNotice": "0"}),
+        }
+        answer = {"主页": self.home(uin)}
+        check_cancelled()
+        for name, (endpoint, params) in requests_to_make.items():
+            check_cancelled()
+            try:
+                result = self._query(endpoint, params)
+                check_cancelled()
+                state = _api_status(result)
+                if state == "开放":
+                    data = result.get("data")
+                    if name == "说说":
+                        records = result.get("msglist")
+                        state = "开放" if isinstance(records, list) and records else "空" if records == [] and int(result.get("usrinfo", {}).get("msgnum", 0)) == 0 else "未知"
+                    elif name == "相册":
+                        records = data.get("albumListModeSort", data.get("albumList")) if isinstance(data, dict) else None
+                        state = "开放" if isinstance(records, list) and records else "空" if records == [] else "未知"
+                    elif name == "留言板":
+                        records = data.get("commentList") if isinstance(data, dict) else None
+                        state = "开放" if isinstance(records, list) and records else "空" if records == [] else "未知"
+                    elif not isinstance(data, (dict, list)):
+                        state = "未知"
+                answer[name] = state
+            except (SessionExpired, Cancelled):
+                raise
+            except (ProviderError, ValueError, TypeError, AttributeError):
+                answer[name] = "未知"
+        return answer
+
+    def feed(self, page: int) -> list[dict]:
+        if not isinstance(page, int) or page < 0 or page > 1000:
+            raise ValueError("页码必须在 0 到 1000 之间")
+        begin, external = self._cursor.get(page, ("0", ""))
+        raw = self._raw("ic2.qzone.qq.com/cgi-bin/feeds/feeds3_html_more", {"uin": self.uin, "scope": "0", "view": "1", "filter": "all", "flag": "1", "applist": "all", "pagenum": str(page+1), "count": "10", "format": "json", "useutf8": "1", "outputhtmlfeed": "1", "begintime": begin, "externparam": external, "refresh": "0"})
+        try:
+            result = _json(raw)
+        except ProviderError:
+            result = None
+        if result is not None:
+            state = _api_status(result)
+            if state != "开放":
+                raise ProviderError("动态接口未返回可用数据")
+        else:
+            status = _field(raw, "code") or _field(raw, "ret")
+            if not status:
+                raise ProviderError("动态格式无法识别，未当作空动态处理")
+            state = _api_status({"code": status, "message": _field(raw, "message") or _field(raw, "msg")})
+            if state != "开放":
+                raise ProviderError("动态接口未返回可用数据")
+        self._cursor[page+1] = (_field(raw, "lastFeedTime") or begin, _field(raw, "externparam") or "")
+        # 信息流存在 JSON 字符串 HTML、完整 HTML 卡片以及 JS 对象三种形状。
+        html_payloads = []
+        structured = []
+        def collect(value):
+            if isinstance(value, dict):
+                if (value.get("key") or value.get("tid")) and (value.get("uin") or value.get("opuin")):
+                    structured.append(value)
+                else:
+                    for item in value.values():
+                        collect(item)
+            elif isinstance(value, list):
+                for item in value:
+                    collect(item)
+            elif isinstance(value, str) and "f-single" in value:
+                html_payloads.append(value)
+        if result is not None:
+            collect(result)
+        direct_html = _field(raw, "html")
+        if direct_html:
+            html_payloads.append(direct_html)
+        output = []
+        for payload in html_payloads:
+            output.extend(_html_posts(payload))
+        for item in structured:
+            tree = _Tree(str(item.get("html") or ""))
+            post = _card_post(tree.root, item)
+            if post:
+                output.append(post)
+        if output:
+            return list({p["id"]: p for p in output}.values())
+        chunks = re.split(r"\{\s*[\"']?ver[\"']?\s*:", raw)[1:]
+        if not chunks:
+            if re.search(r"(?:hasMoreFeeds|hasmore)\s*[\"']?\s*:\s*(?:false|0)", raw, re.I) or re.search(r"[\"']?(?:items|feeds|data)[\"']?\s*:\s*\[\s*\]", raw):
+                return []
+            raise ProviderError("动态条目格式无法识别，未当作空动态处理")
+        for chunk in chunks:
+            identifier = _field(chunk, "key")
+            owner = _field(chunk, "uin") or _field(chunk, "opuin")
+            if not identifier or not owner.isdigit():
+                continue
+            metadata = {k: _field(chunk, k) for k in ("key", "uin", "opuin", "remark", "nickname", "abstime", "feedstime", "cmtnum", "likecount", "content")}
+            tree = _Tree(_field(chunk, "html"))
+            post = _card_post(tree.root, metadata)
+            if post:
+                output.append(post)
+        if not output:
+            raise ProviderError("动态返回条目无法解析，未当作空动态处理")
+        return output
+
+    def download(self, url: str, path: Path):
+        """无 Cookie 下载媒体，逐跳验证域名，失败不会覆盖已有文件。"""
+        target = _media_url(url)
+        destination = Path(path)
+        temporary = destination.with_name(destination.name + ".part")
+        try:
+            for redirect in range(6):
+                try:
+                    response = requests.get(target, timeout=(8, 30), allow_redirects=False, stream=True, headers={"User-Agent": self.session.headers["User-Agent"], "Referer": "https://user.qzone.qq.com/"})
+                except requests.RequestException:
+                    raise ProviderError("媒体下载失败，请稍后重试") from None
+                try:
+                    if response.status_code in (301, 302, 303, 307, 308):
+                        target = _media_url(urljoin(target, response.headers.get("Location", "")))
+                        continue
+                    if response.status_code != 200:
+                        raise ProviderError(f"媒体下载未成功（HTTP {response.status_code}）")
+                    size = int(response.headers.get("Content-Length", "0"))
+                    if size > MAX_MEDIA:
+                        raise ProviderError("媒体超过 128 MB，已跳过")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    total = 0
+                    with temporary.open("wb") as output:
+                        for chunk in response.iter_content(65536):
+                            total += len(chunk)
+                            if total > MAX_MEDIA:
+                                raise ProviderError("媒体超过 128 MB，已停止下载")
+                            output.write(chunk)
+                    if not total:
+                        raise ProviderError("媒体文件为空")
+                    temporary.replace(destination)
+                    return
+                finally:
+                    response.close()
+            raise ProviderError("媒体重定向次数过多")
+        except requests.RequestException:
+            raise ProviderError("媒体下载中断，请稍后重试") from None
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def close(self):
+        self.session.cookies.clear()
+        self.uin = ""
+        self.qzonetoken = ""
+        self.session.close()

@@ -1,0 +1,255 @@
+import io
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import requests
+from PIL import Image
+
+import provider
+
+
+def response(body="", status=200, headers=None):
+    item = Mock()
+    item.status_code = status
+    item.headers = headers or {}
+    item.text = body
+    item.content = body.encode("utf-8")
+    return item
+
+
+class ProviderTests(unittest.TestCase):
+    def client(self):
+        session = requests.Session()
+        client = provider.Client(session)
+        client.uin = "10001"
+        session.cookies.set("p_skey", "secret-test-only", domain=".qzone.qq.com")
+        return client
+
+    def test_permission_status_requires_positive_evidence(self):
+        self.assertEqual(provider._api_status({"code": 0}), "开放")
+        self.assertEqual(provider._api_status({"code": -4009}), "拒绝")
+        self.assertEqual(provider._api_status({"code": -10000, "message": "系统繁忙"}), "未知")
+        self.assertEqual(provider._api_status({"code": -2, "message": "无权访问"}), "拒绝")
+        self.assertEqual(provider._api_status({"code": -4009, "message": "操作频繁，请稍后重试"}), "未知")
+        self.assertEqual(provider._api_status({}), "未知")
+        for data in ({"code": -4001}, {"code": -87998}, {"code": -3, "message": "请重新登录"}):
+            with self.assertRaises(provider.SessionExpired):
+                provider._api_status(data)
+
+    def test_jsonp_has_no_code_execution(self):
+        self.assertEqual(provider._json('shine_Callback({"code":0,"data":[]});')["data"], [])
+        for value in ('x({code:0})', 'x({"code":0}); alert(1)', '__import__("os")'):
+            with self.assertRaises(provider.ProviderError):
+                provider._json(value)
+
+    def test_probe_empty_is_distinct_from_unknown_and_rejected(self):
+        client = self.client()
+        client.home = Mock(return_value="开放")
+        client._query = Mock(side_effect=[{"code": 0, "msglist": [], "usrinfo": {"msgnum": 5}}, {"code": -4009}, {"code": 0, "data": {"commentList": []}}])
+        self.assertEqual(client.probe("20002"), {"主页": "开放", "说说": "未知", "相册": "拒绝", "留言板": "空"})
+        client._query = Mock(side_effect=provider.ProviderError("network"))
+        states = client.probe("20002")
+        self.assertEqual(states["相册"], "未知")
+        self.assertEqual(states["留言板"], "未知")
+
+    def test_probe_stops_on_expired_session(self):
+        client = self.client()
+        client.home = Mock(return_value="开放")
+        client._query = Mock(side_effect=provider.SessionExpired("expired"))
+        with self.assertRaises(provider.SessionExpired):
+            client.probe("20002")
+        self.assertEqual(client._query.call_count, 1)
+
+    def test_probe_cancellation_before_home_and_between_requests(self):
+        client = self.client()
+        stop = threading.Event()
+        client.home = Mock(return_value="开放")
+        client._query = Mock(return_value={"code": 0})
+        stop.set()
+        with self.assertRaises(provider.Cancelled):
+            client.probe("20002", stop)
+        client.home.assert_not_called()
+        stop.clear()
+        def cancelled_home(uin):
+            stop.set()
+            return "开放"
+        client.home = Mock(side_effect=cancelled_home)
+        with self.assertRaises(provider.Cancelled):
+            client.probe("20002", stop)
+        client._query.assert_not_called()
+        stop.clear()
+        client.home = Mock(return_value="开放")
+        def cancelled_query(*args):
+            stop.set()
+            return {"code": 0}
+        client._query = Mock(side_effect=cancelled_query)
+        with self.assertRaises(provider.Cancelled):
+            client.probe("20002", stop)
+        self.assertEqual(client._query.call_count, 1)
+
+    def test_home_unknown_does_not_request_static_page(self):
+        client = self.client()
+        client._query = Mock(return_value={"code": -2})
+        client._get = Mock()
+        self.assertEqual(client.home("20002"), "未知")
+        client._get.assert_not_called()
+        endpoint, params = client._query.call_args.args
+        self.assertTrue(endpoint.endswith("cgi_userinfo_get_all"))
+        self.assertEqual(params["vuin"], "10001")
+
+    def test_home_api_success_skips_static_page(self):
+        client = self.client()
+        client._query = Mock(return_value={"code": 0, "data": {"owner": "20002"}})
+        client._get = Mock()
+        self.assertEqual(client.home("20002"), "开放")
+        client._get.assert_not_called()
+
+    def test_raw_error_never_contains_credentials(self):
+        client = self.client()
+        client.session.get = Mock(side_effect=requests.ConnectionError("https://example/?secret=123"))
+        with self.assertRaises(provider.ProviderError) as raised:
+            client._raw("fake", {})
+        self.assertNotIn("secret", str(raised.exception))
+        self.assertNotIn("https", str(raised.exception))
+
+    def test_friends_requires_valid_list(self):
+        client = self.client()
+        client._query = Mock(return_value={"code": 0, "data": {"items_list": [{"uin": 20002, "name": "名字", "remark": "备注"}]}})
+        self.assertEqual(client.friends(), {"20002": "备注"})
+        client._query = Mock(return_value={"code": 0})
+        with self.assertRaises(provider.ProviderError):
+            client.friends()
+
+    def test_feed_html_cards_parse_actual_content_comments_and_counts(self):
+        client = self.client()
+        markup = '''<li class="f-single" data-key="abc" data-uin="20002" data-nickname="好友" data-abstime="1700000000" data-cmtnum="3">
+          <div class="f-info">昨天</div><div class="f-ct"><pre class="content">春天来了 &amp; 晴<img alt="[笑]"></pre>
+          <img src="https://a.qpic.cn/small.jpg" data-origin="https://a.qpic.cn/large.jpg">
+          <video src="https://v.qq.com/example.mp4"></video></div>
+          <div class="comments-item" data-uin="30003"><a class="nickname">评论人</a><span class="comment-content">真好</span></div>
+          <a class="item" data-likecnt="0">赞(0)</a>
+          <div class="f-repost f-single" data-key="old" data-uin="40004"><pre class="content">旧内容</pre></div></li>'''
+        client._raw = Mock(return_value=json.dumps({"code": 0, "data": {"html": markup}}, ensure_ascii=False))
+        items = client.feed(0)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["text"], "春天来了 & 晴[笑]")
+        self.assertEqual(items[0]["id"], "20002:abc")
+        self.assertEqual(items[0]["name"], "好友")
+        self.assertEqual(items[0]["comments"]["count"], 3)
+        self.assertEqual(items[0]["comments"]["items"][0]["text"], "真好")
+        self.assertEqual(items[0]["likes"]["count"], 0)
+        self.assertEqual(items[0]["media"], ["https://a.qpic.cn/large.jpg", "https://v.qq.com/example.mp4"])
+
+    def test_feed_js_and_json_quoted_keys(self):
+        client = self.client()
+        client._raw = Mock(return_value="""_Callback({code:0,data:[{ver:1,key:'key1',uin:'20002',nickname:'你好',abstime:1700000000,html:'<div class="f-info">可见动态</div>'}]});""")
+        item = client.feed(0)[0]
+        self.assertEqual(item["text"], "可见动态")
+        self.assertIsNone(item["comments"]["count"])
+        self.assertIsNone(item["likes"]["count"])
+        client._raw = Mock(return_value=json.dumps({"code": 0, "data": [{"ver": 1, "key": "key2", "uin": "20002", "content": "JSON正文", "likecount": 2}]}))
+        item = client.feed(1)[0]
+        self.assertEqual(item["text"], "JSON正文")
+        self.assertEqual(item["likes"]["count"], 2)
+
+    def test_feed_schema_failure_is_not_empty(self):
+        client = self.client()
+        for raw in ('{"code":0,"data":{}}', 'garbage', '<html>请登录</html>'):
+            client._raw = Mock(return_value=raw)
+            with self.assertRaises(provider.ProviderError):
+                client.feed(0)
+        client._raw = Mock(return_value='{"code":0,"data":[]}')
+        self.assertEqual(client.feed(0), [])
+
+    def test_download_denies_external_redirects_and_removes_partial(self):
+        client = self.client()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "media.bin"
+            with patch("provider.requests.get", return_value=response(status=302, headers={"Location": "http://127.0.0.1/private"})) as get:
+                with self.assertRaises(provider.ProviderError):
+                    client.download("https://a.qpic.cn/a.jpg", path)
+                self.assertEqual(get.call_count, 1)
+                self.assertNotIn("cookies", get.call_args.kwargs)
+                self.assertNotIn("Cookie", get.call_args.kwargs["headers"])
+            self.assertFalse(path.exists())
+            self.assertFalse(path.with_suffix(".bin.part").exists())
+
+    def test_download_size_limit_keeps_existing_file(self):
+        client = self.client()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "media.bin"
+            path.write_bytes(b"original")
+            with patch("provider.requests.get", return_value=response(status=200, headers={"Content-Length": str(provider.MAX_MEDIA + 1)})):
+                with self.assertRaises(provider.ProviderError):
+                    client.download("https://a.qpic.cn/a.jpg", path)
+            self.assertEqual(path.read_bytes(), b"original")
+
+    def test_login_cancelled_does_not_request_network(self):
+        client = self.client()
+        client._get = Mock()
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaises(provider.Cancelled):
+            client.login(Mock(), stop)
+        client._get.assert_not_called()
+
+    def test_nested_feed_errors_and_risk_messages(self):
+        self.assertEqual(provider._api_status({"code": 0, "data": {"main": {"code": -4009, "message": "操作失败，请稍后再试"}}}), "未知")
+        self.assertEqual(provider._api_status({"data": {"main": {"code": 0}}}), "开放")
+        for message in ("登录态已失效", "请您先登录", "登录状态已经过期"):
+            with self.assertRaises(provider.SessionExpired):
+                provider._api_status({"code": -4009, "message": message})
+        with self.assertRaises(provider.SessionExpired):
+            provider._api_status({"code": 0, "data": {"main": {"code": -4001}}})
+
+    def test_outer_login_and_risk_override_inner_permission(self):
+        for inner in ({"code": -4009}, {"code": -2}, {"code": 0}):
+            for outer in ({"code": -3000}, {"code": -2, "message": "登录失效"}, {"code": -4009, "msg": "请先登录"}):
+                with self.subTest(outer=outer, inner=inner), self.assertRaises(provider.SessionExpired):
+                    provider._api_status(dict(outer, data={"main": inner}))
+            for message in ("操作频繁", "安全验证", "请稍后重试"):
+                self.assertEqual(provider._api_status({"code": -4009, "message": message, "data": {"main": inner}}), "未知")
+        self.assertEqual(provider._api_status({"code": -2, "data": {"main": {"code": -4009}}}), "未知")
+        self.assertEqual(provider._api_status({"code": 0, "data": {"main": {"code": -4009}}}), "拒绝")
+        with self.assertRaises(provider.SessionExpired):
+            provider._api_status({"code": -4009, "message": "无权访问", "msg": "登录失效"})
+
+    def test_login_success_uses_own_center_only(self):
+        client = self.client()
+        png_buffer = io.BytesIO()
+        Image.new("RGB", (32, 32), "white").save(png_buffer, format="PNG")
+        qr = response()
+        qr.content = png_buffer.getvalue()
+        def get(url, **kwargs):
+            if "xlogin" in url:
+                client.session.cookies.set("pt_login_sig", "sig", domain=".ptlogin2.qq.com")
+                return response()
+            if "ptqrshow" in url:
+                client.session.cookies.set("qrsig", "qr", domain=".ptlogin2.qq.com")
+                return qr
+            if "ptqrlogin" in url:
+                return response("ptuiCB('0','0','https://ptlogin2.qzone.qq.com/check_sig?x=1','0','成功','昵称');")
+            if "check_sig" in url:
+                client.session.cookies.set("p_skey", "session", domain=".qzone.qq.com")
+                client.session.cookies.set("p_uin", "o10001", domain=".qzone.qq.com")
+                return response(status=302, headers={"Location": "https://qzs.qq.com/"})
+            if url == "https://user.qzone.qq.com/10001/infocenter":
+                return response('g_qzonetoken = (function(){ try{return "token";}catch(e){}})();')
+            self.fail("Unexpected login request " + url)
+        client._get = Mock(side_effect=get)
+        stop = Mock()
+        stop.is_set.return_value = False
+        stop.wait.return_value = False
+        show_qr = Mock()
+        self.assertEqual(client.login(show_qr, stop), "10001")
+        show_qr.assert_called_once_with(qr.content)
+        self.assertEqual(client.qzonetoken, "token")
+        self.assertEqual(client._get.call_count, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
