@@ -42,6 +42,12 @@ class FakeArchive:
 
     def record(self, uin, states):
         self.records.append((uin, states))
+        row = next((r for r in self.rows if r["uin"] == uin), None)
+        if row:
+            row.update(states)
+            row["time"] = "2026-12-23 16:00:00"
+            row["status"] = "拒绝访问" if all(states.get(k) == "拒绝" for k in STATES) else "正常开放"
+
 
     def note(self, uin, message):
         self.notes.append({"time": "2026-12-23", "uin": uin, "name": "测试好友", "event": message})
@@ -69,12 +75,22 @@ class FakeClient:
         return "998877"
 
 
+class FakeSessions:
+    def __init__(self):
+        self.save = Mock()
+        self.last_account = Mock(return_value="")
+        self.has = Mock(return_value=False)
+        self.restore = Mock(return_value="998877")
+        self.forget = Mock()
+
+
 class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = tk.Tk()
         self.client = FakeClient()
-        self.ui = App(self.root, data=Path(self.tmp.name), client_factory=lambda: self.client, archive_factory=FakeArchive)
+        self.sessions = FakeSessions()
+        self.ui = App(self.root, data=Path(self.tmp.name), client_factory=lambda: self.client, archive_factory=FakeArchive, session_backend=self.sessions)
         self.root.update()
 
     def tearDown(self):
@@ -139,19 +155,26 @@ class DesktopTests(unittest.TestCase):
         self.client.probe.assert_called_once_with("12345", stop=self.ui.stop)
         self.assertEqual(len(self.ui.db.records), 1)
 
-    def test_reciprocal_is_one_round_and_requires_second_confirmation(self):
+    def test_detection_is_read_only_and_separate_button_requires_confirmation(self):
         self.login()
         self.ui.reciprocal_var.set(True)
-        apply = Mock(return_value="已加入禁止访问名单")
-        with patch("app.messagebox.askyesno", side_effect=[True, False]):
-            self.ui.probe(True)
-        self.client.probe.assert_not_called()
+        self.client.probe.return_value = dict.fromkeys(STATES, "拒绝")
+        apply = Mock(return_value="已核实空间限制")
         with patch.dict(sys.modules, {"privacy": types.SimpleNamespace(reciprocate=apply)}):
-            with patch("app.messagebox.askyesno", side_effect=[True, True]):
+            with patch("app.messagebox.askyesno", return_value=True) as ask:
                 self.ui.probe(True)
-            self.finish()
-        self.assertFalse(self.ui.reciprocal_var.get())
+                self.finish()
+            self.assertEqual(ask.call_count, 1)
+            apply.assert_not_called()
+            with patch.object(self.ui, "_confirm_space_restrictions", return_value=False) as confirm:
+                self.ui.apply_restrictions()
+            confirm.assert_called_once()
+            apply.assert_not_called()
+            with patch.object(self.ui, "_confirm_space_restrictions", return_value=True):
+                self.ui.apply_restrictions()
+                self.finish()
         apply.assert_called_once()
+        self.client.probe.assert_called_once()
         self.assertEqual(len(self.ui.db.notes), 1)
 
     def test_cancel_and_concurrent_jobs(self):
@@ -631,6 +654,168 @@ class DesktopTests(unittest.TestCase):
         cache.assert_called_once_with("12345", Path(self.tmp.name) / "123456", self.ui.stop)
         self.client.feed.assert_not_called()
         self.client.probe.assert_not_called()
+    def test_login_saves_by_default_and_opt_out_forgets_old_ck(self):
+        self.login()
+        self.sessions.save.assert_called_once_with(self.client, self.ui.data)
+        self.assertIn("加密保存", self.ui.status_var.get())
+        self.ui.save_session_var.set(False)
+        self.login()
+        self.sessions.forget.assert_called_once_with(self.ui.data, "998877")
+        self.assertEqual(self.sessions.save.call_count, 1)
+        self.assertIn("已清除", self.ui.status_var.get())
+
+    def test_saved_login_restores_on_account_switch_and_logout_keeps_archive(self):
+        self.sessions.has.return_value = True
+        self.ui.open_account("998877")
+        self.finish()
+        self.sessions.restore.assert_called_once()
+        self.assertTrue(self.ui._online())
+        self.client.probe.assert_not_called()
+        db = self.ui.db
+        self.ui.forget_session()
+        self.sessions.forget.assert_called_once_with(self.ui.data, "998877")
+        self.assertFalse(self.ui._online())
+        self.assertIsNone(self.ui.client)
+        self.assertIs(self.ui.db, db)
+        self.assertTrue(self.ui.single_button.instate(["!disabled"]))
+
+    def test_startup_restores_last_saved_account_without_friend_requests(self):
+        self.ui._close()
+        self.sessions.last_account.return_value = "998877"
+        self.sessions.has.return_value = True
+        self.root = tk.Tk()
+        self.ui = App(self.root, data=Path(self.tmp.name), client_factory=lambda: self.client,
+                      archive_factory=FakeArchive, session_backend=self.sessions)
+        self.root.update()
+        self.finish()
+        self.assertEqual(self.ui.account, "998877")
+        self.assertTrue(self.ui._online())
+        self.sessions.restore.assert_called_once()
+        self.client.probe.assert_not_called()
+        self.client.friends.assert_not_called()
+
+    def test_restore_expired_and_network_failure_recover_buttons(self):
+        from provider import ProviderError, SessionExpired
+        self.sessions.has.return_value = True
+        self.sessions.restore.side_effect = ProviderError("private")
+        self.ui.open_account("998877")
+        self.finish()
+        self.assertFalse(self.ui._online())
+        self.assertFalse(self.ui.restore_button.instate(["disabled"]))
+        self.sessions.forget.assert_not_called()
+        self.sessions.restore.side_effect = SessionExpired("private")
+        self.ui.restore_session()
+        self.finish()
+        self.sessions.forget.assert_called_once_with(self.ui.data, "998877")
+        self.assertIn("过期", self.ui.status_var.get())
+        self.assertFalse(self.ui.login_button.instate(["disabled"]))
+
+    def test_live_batch_result_updates_before_next_friend_finishes(self):
+        self.login()
+        self.ui.db.rows.append({"uin":"56789", "name":"second", "star":False, **dict.fromkeys(STATES,"未知")})
+        self.ui.db.saved = [{"uin":"12345", "text":"already saved", "time":"2026-01-01"}]
+        self.ui._refresh()
+        self.ui.friend_tree.selection_set("0")
+        arrived = threading.Event()
+        release = threading.Event()
+        def probe(uin, *, stop):
+            if uin == "56789":
+                arrived.set()
+                release.wait(3)
+            return dict.fromkeys(STATES,"拒绝")
+        self.client.probe.side_effect = probe
+        before = Mock(wraps=self.ui.db.posts)
+        self.ui.db.posts = before
+        try:
+            with patch("app.messagebox.askyesno", return_value=True):
+                self.ui.probe(True)
+            end = time.monotonic()+2
+            while not self.ui.db.records and time.monotonic()<end:
+                self.root.update()
+                time.sleep(.01)
+            self.root.update()
+            self.assertTrue(self.ui.busy)
+            self.assertEqual(self.ui.friend_tree.set("0", "主页"), "拒绝")
+            self.assertEqual(self.ui.friend_tree.set("0", "归档条数") if "归档条数" in self.ui.friend_tree["columns"] else self.ui.friend_tree.set("0", "archived_posts"), "1")
+            self.assertEqual(self.ui.card_values["restricted"].get(), "1")
+            self.assertEqual(self.ui.friend_tree.selection(), ("0",))
+            before.assert_not_called()
+        finally:
+            self.ui.stop.set()
+            release.set()
+            self.finish()
+
+    def test_restriction_uses_only_current_selected_denied_result_and_never_probes(self):
+        self.login()
+        self.ui.db.rows[0].update(dict.fromkeys(STATES,"拒绝"))
+        self.ui.db.rows.append({"uin":"56789", "name":"second", "star":False, **dict.fromkeys(STATES,"拒绝")})
+        self.ui._refresh()
+        self.ui.friend_tree.selection_set("1")
+        operation = Mock(return_value="空间限制结果已记录")
+        with patch.dict(sys.modules, {"privacy":types.SimpleNamespace(reciprocate=operation)}):
+            with patch.object(self.ui,"_confirm_space_restrictions",return_value=True) as confirm:
+                self.ui.apply_restrictions()
+                self.finish()
+        self.assertEqual([r["uin"] for r in confirm.call_args.args[0]], ["56789"])
+        self.assertEqual(operation.call_args.args[1],"56789")
+        self.client.probe.assert_not_called()
+        self.assertEqual(len(self.ui.db.notes),1)
+        self.assertIn("空间",self.ui.status_var.get())
+
+    def test_restriction_public_space_stops_batch_and_shows_reason(self):
+        self.login()
+        self.ui.db.rows[0].update(dict.fromkeys(STATES,"拒绝"))
+        self.ui.db.rows.append({"uin":"56789", "name":"second", "star":False, **dict.fromkeys(STATES,"拒绝")})
+        self.ui._refresh()
+        operation = Mock(return_value="未执行，当前空间所有人可见，请先在QQ设置")
+        with patch.dict(sys.modules,{"privacy":types.SimpleNamespace(reciprocate=operation)}):
+            with patch.object(self.ui,"_confirm_space_restrictions",return_value=True):
+                self.ui.apply_restrictions()
+                self.finish()
+        operation.assert_called_once()
+        self.assertIn("所有人可见",self.ui.status_var.get())
+        self.client.probe.assert_not_called()
+
+    def test_live_detection_reuses_row_widgets_and_never_reads_posts(self):
+        self.login()
+        self.ui.friend_tree.selection_set("0")
+        with patch.object(self.ui.friend_tree,"delete",wraps=self.ui.friend_tree.delete) as delete, \
+                patch.object(self.ui.db,"posts",wraps=self.ui.db.posts) as posts:
+            self.ui.db.record("12345",dict.fromkeys(STATES,"拒绝"))
+            self.ui._refresh(detection_only=True)
+        delete.assert_not_called()
+        posts.assert_not_called()
+        self.assertEqual(self.ui.friend_tree.selection(),("0",))
+        self.assertEqual(self.ui.friend_tree.set("0","主页"),"拒绝")
+
+    def test_session_controls_and_restriction_confirmation_visible_at_small_size(self):
+        self.login()
+        self.root.geometry("1000x680")
+        self.root.update()
+        for button in (self.ui.login_button, self.ui.restore_button, self.ui.forget_button,
+                       self.ui.restrict_button, self.ui.cancel_button, self.ui.single_button):
+            self.assertTrue(button.winfo_ismapped())
+            self.assertGreater(button.winfo_height(), 20)
+            self.assertLessEqual(button.winfo_rootx()+button.winfo_width(), self.root.winfo_rootx()+self.root.winfo_width())
+            self.assertLessEqual(button.winfo_rooty()+button.winfo_height(), self.root.winfo_rooty()+self.root.winfo_height())
+        rows = [{"uin":"12345", "name":"测试好友", "time":"2026-12-23 16:00:00", **dict.fromkeys(STATES,"拒绝")}]
+        errors = []
+        def inspect():
+            window = self.ui._restriction_window
+            try:
+                listing = next(w for frame in window.winfo_children() for holder in frame.winfo_children()
+                               for w in holder.winfo_children() if isinstance(w,tk.ttk.Treeview))
+                self.assertEqual(listing.item(listing.get_children()[0],"values")[-1], rows[0]["time"])
+                self.assertGreater(listing.winfo_height(), 50)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                window.destroy()
+        self.root.after(150,inspect)
+        self.assertFalse(self.ui._confirm_space_restrictions(rows))
+        self.assertFalse(errors,errors)
+        self.assertIsNone(self.ui._restriction_window)
+
 
 if __name__ == "__main__":
     unittest.main()

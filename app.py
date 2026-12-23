@@ -23,9 +23,16 @@ RISK = "这些请求可能留下空间访客或动态浏览记录。当前无法
 
 class App:
     def __init__(self, root: tk.Tk, *, data: Path = DATA,
-                 client_factory: Callable | None = None, archive_factory: Callable | None = None):
+                 client_factory: Callable | None = None, archive_factory: Callable | None = None, session_backend=None):
         self.root, self.data = root, Path(data)
         self.client_factory, self.archive_factory = client_factory, archive_factory
+        if session_backend is None:
+            import session_store as session_backend
+        self.sessions = session_backend
+        self._startup_id = None
+        self._restriction_window = None
+        self._restore_context = None
+        self._auth_saved = False
         self.client = None
         self.db = None
         self.account = ""
@@ -59,7 +66,8 @@ class App:
         self.timer_var = tk.BooleanVar(value=False)
         self.media_var = tk.BooleanVar(value=True)
         self.only_star_var = tk.BooleanVar(value=False)
-        self.reciprocal_var = tk.BooleanVar(value=False)
+        self.reciprocal_var = tk.BooleanVar(value=False)  # Compatibility with old in-process callers.
+        self.save_session_var = tk.BooleanVar(value=True)
         self.post_view_var = tk.StringVar(value="timeline")
         self.author_var = tk.StringVar(value="全部好友")
         self._style()
@@ -70,6 +78,7 @@ class App:
         self.root.bind("<Escape>", lambda _: self.cancel())
         self.root.bind("<Control-f>", self._focus_search)
         self._pump_id = self.root.after(80, self._pump)
+        self._startup_id = self.root.after_idle(self._restore_last)
 
     def _style(self):
         self.root.title("QZoneWatch · 空间归档与访问记录")
@@ -107,6 +116,14 @@ class App:
         self.account_box.pack(side="right", padx=10)
         self.account_box.bind("<<ComboboxSelected>>", lambda _: self.open_account(self.account_var.get()))
         ttk.Label(header, text="本地账号", style="Sub.TLabel").pack(side="right")
+        sessions = ttk.Frame(main)
+        sessions.pack(fill="x", pady=(6, 0))
+        self.save_session_check = ttk.Checkbutton(sessions, text="加密保存登录状态（本机 Windows 用户）", variable=self.save_session_var)
+        self.save_session_check.pack(side="left")
+        self.restore_button = ttk.Button(sessions, text="恢复已保存登录", command=self.restore_session)
+        self.restore_button.pack(side="right")
+        self.forget_button = ttk.Button(sessions, text="退出并忘记登录", command=self.forget_session)
+        self.forget_button.pack(side="right", padx=5)
         self.risk_label = ttk.Label(main, text="权限检测可能留痕。拒绝访问只代表当前账号无法读取，无法判断是否被单独屏蔽。",
                   foreground="#955b17", padding=(0, 12))
         self.risk_label.pack(fill="x")
@@ -163,9 +180,9 @@ class App:
         ttk.Checkbutton(controls, text="仅看关注", variable=self.only_star_var, command=self._refresh).pack(side="right")
         privacy_bar = ttk.Frame(friends)
         privacy_bar.pack(fill="x", pady=(0, 9))
-        self.reciprocal_check = ttk.Checkbutton(privacy_bar, text="自动对等限制（仅本轮）", variable=self.reciprocal_var)
-        self.reciprocal_check.pack(side="left")
-        ttk.Label(privacy_bar, text="仅对主页、说说、留言板三项明确拒绝且复核通过的人设置空间禁止访问。", style="Sub.TLabel").pack(side="left", padx=10)
+        self.restrict_button = ttk.Button(privacy_bar, text="不让对方看我的空间…", command=self.apply_restrictions)
+        self.restrict_button.pack(side="left")
+        ttk.Label(privacy_bar, text="根据当前结果单独执行 · 优先选中好友，否则使用当前列表", style="Sub.TLabel").pack(side="left", padx=10)
         moods_bar = ttk.Frame(friends)
         moods_bar.pack(fill="x", pady=(0, 9))
         self.mood_selected_button = ttk.Button(moods_bar, text="抓取选中好友说说…", command=self.open_mood_dialog)
@@ -248,7 +265,7 @@ class App:
         accounts = sorted(p.name for p in self.data.glob("*") if p.is_dir() and p.name.isdigit() and (p / "archive.sqlite3").exists())
         self.account_box.configure(values=accounts)
 
-    def open_account(self, account):
+    def open_account(self, account, *, restore=True):
         if self.busy:
             self.account_var.set(self.account)
             return
@@ -274,18 +291,24 @@ class App:
         self.status_var.set(f"本地账号 {account} · " + ("已登录" if self._online() else "离线浏览"))
         self._refresh_accounts()
         self._refresh()
+        if restore and not self._online() and self.sessions.has(self.data, account):
+            self.restore_session()
 
     def _online(self):
         return self.client is not None and bool(self.account) and self.online_account == self.account
 
     def _controls(self):
         network_state = "normal" if self._online() and not self.busy else "disabled"
-        for button in (self.sync_button, self.archive_button, self.timer_check, self.reciprocal_check, self.mood_selected_button, self.mood_list_button):
+        for button in (self.sync_button, self.archive_button, self.timer_check, self.mood_selected_button, self.mood_list_button):
             button.configure(state=network_state)
         # Offline detection stays discoverable and offers login when invoked.
         for button in (self.single_button, self.batch_button):
             button.configure(state="disabled" if self.busy else "normal")
         self.login_button.configure(state="disabled" if self.busy else "normal")
+        self.save_session_check.configure(state="disabled" if self.busy else "normal")
+        self.restore_button.configure(state="normal" if not self.busy and self.account and self.sessions.has(self.data, self.account) else "disabled")
+        self.forget_button.configure(state="normal" if not self.busy and self.account else "disabled")
+        self.restrict_button.configure(state=network_state)
         self.account_box.configure(state="disabled" if self.busy else "readonly")
         self.cancel_button.configure(state="normal" if self.busy else "disabled")
         self.export_dir_button.configure(state="normal" if self.db else "disabled")
@@ -336,6 +359,9 @@ class App:
                     self.status_var.set(payload)
                     if self._mood_window is not None and self.mood_queue is not None:
                         self.mood_status_var.set(payload)
+                elif kind == "detection":
+                    if payload == self.account:
+                        self._refresh(detection_only=True)
                 elif kind == "qr":
                     self._show_qr(payload)
                 elif kind == "done":
@@ -351,6 +377,10 @@ class App:
                             self.timer_var.set(False)
                             self._cancel_timer()
                             self.status_var.set("登录已过期，请重新扫码")
+                            try:
+                                self.sessions.forget(self.data, self.account)
+                            except OSError:
+                                pass
                         else:
                             self.status_var.set(f"任务失败（{error}）· 本地已保存数据仍可浏览")
                     elif on_done:
@@ -363,6 +393,11 @@ class App:
                         if self._mood_window is not None:
                             self.mood_status_var.set(self.status_var.get())
                             self.mood_pause_button.configure(text="暂停")
+                    if self._restore_context is not None:
+                        if error and error != "SessionExpired" and not cancelled:
+                            self.online_account = ""
+                            self.status_var.set("保存的登录状态暂时无法验证 · 可重试恢复或重新扫码")
+                        self._restore_context = None
                     self._refresh()
         except queue.Empty:
             pass
@@ -378,8 +413,19 @@ class App:
             self.client_factory = Client
         client = self.client_factory()
 
+        self._auth_saved = False
+        save_session = bool(self.save_session_var.get())
         def work(stop):
-            return client.login(lambda png: self.messages.put(("qr", png)), stop)
+            account = client.login(lambda png: self.messages.put(("qr", png)), stop)
+            if not stop.is_set() and save_session:
+                try:
+                    self.sessions.save(client, self.data)
+                    self._auth_saved = True
+                except (OSError, ValueError):
+                    pass
+            if not stop.is_set() and not save_session:
+                self.sessions.forget(self.data, str(account))
+            return account
 
         def done(account):
             if not str(account).isdigit():
@@ -387,13 +433,68 @@ class App:
                 return
             self.client = client
             self.online_account = str(account)
-            self.open_account(str(account))
+            self.open_account(str(account), restore=False)
             if previous_account == self.account:
                 self.status_var.set("登录成功 · 已保留筛选和选择，请再次点击检测并确认")
             else:
                 self.status_var.set("登录成功 · 请更新好友名单并重新选择检测对象")
+            if save_session:
+                self.status_var.set(self.status_var.get() + (" · 登录状态已加密保存" if self._auth_saved else " · 登录状态保存失败，退出后需重新扫码"))
+            else:
+                self.status_var.set(self.status_var.get() + " · 本次未保存，已清除该账号旧登录状态")
 
         self._start("等待扫码登录…", work, done)
+
+    def _restore_last(self):
+        self._startup_id = None
+        if self.closed or self.busy or self.account:
+            return
+        try:
+            account = self.sessions.last_account(self.data)
+            if account and str(account).isdigit():
+                self.open_account(str(account))
+        except (OSError, ValueError):
+            self.status_var.set("保存的登录状态无法读取，请重新扫码")
+
+    def restore_session(self):
+        if self.busy or not self.account:
+            return
+        account = self.account
+        if not self.sessions.has(self.data, account):
+            self.status_var.set("当前账号没有保存的登录状态，请扫码登录")
+            return
+        if self.client_factory is None:
+            from provider import Client
+            self.client_factory = Client
+        client = self.client_factory()
+        self._restore_context = account
+        def work(stop):
+            return self.sessions.restore(client, self.data, account, stop)
+        def done(restored):
+            if str(restored) != account or self.account != account:
+                self.status_var.set("保存的账号与当前账号不符，请重新扫码")
+                return
+            self.client, self.online_account = client, account
+            self.status_var.set("已恢复保存的登录状态 · 可以检查或抓取")
+        self._start("正在验证本人保存的登录状态…", work, done)
+
+    def forget_session(self):
+        if self.busy or not self.account:
+            return
+        try:
+            self.sessions.forget(self.data, self.account)
+        except OSError:
+            self.status_var.set("登录状态清除失败，请检查本地文件权限")
+            return
+        self.cancel()
+        self.online_account = ""
+        if self.client is not None:
+            close = getattr(self.client, "close", None)
+            if callable(close):
+                close()
+        self.client = None
+        self.status_var.set("已退出并清除本机保存的登录状态 · 本地归档保留")
+        self._controls()
 
     def _show_qr(self, png):
         if self.stop.is_set():
@@ -458,15 +559,13 @@ class App:
             return
         if not messagebox.askyesno("确认可能留下访客记录", f"即将检测 {len(rows)} 位好友的主页、说说和留言板。\n\n{RISK}", default="no", parent=self.root):
             return
-        reciprocate = bool(self.reciprocal_var.get())
-        if reciprocate and not messagebox.askyesno("确认直接修改自己的空间权限", "本轮将对主页、说说、留言板三项均明确拒绝、并通过复核的好友，直接加入自己 QQ 空间的禁止访问名单。此操作不删除 QQ 好友，也不会自动解除限制。\n\n是否授权本轮执行？", default="no", parent=self.root):
-            return
         try:
             delay = max(5, min(120, int(self.limit_var.get())))
         except (ValueError, tk.TclError):
             messagebox.showinfo("检查间隔", "请输入 5 到 120 秒的检测间隔。", parent=self.root)
             return
         client, db = self.client, self.db
+        account = self.account
         before = len(db.events())
         self.reciprocal_var.set(False)
 
@@ -480,11 +579,7 @@ class App:
                 if stop.is_set():
                     break
                 db.record(row["uin"], states)
-                if reciprocate and not stop.is_set():
-                    from privacy import reciprocate as apply_reciprocal
-                    outcome = apply_reciprocal(client, row["uin"], states, stop)
-                    if outcome:
-                        db.note(row["uin"], outcome)
+                self.messages.put(("detection", account))
                 count += 1
                 if count < len(rows) and stop.wait(delay):
                     break
@@ -495,6 +590,70 @@ class App:
             self.status_var.set(f"检测完成 · {count} 位好友 · {changes} 条新变化；可在变化历史查看")
 
         self._start("开始权限检测…", work, done)
+
+    def _confirm_space_restrictions(self, rows):
+        window = self._restriction_window = tk.Toplevel(self.root)
+        window.title("确认不让对方看我的空间")
+        window.geometry("560x430")
+        window.minsize(500, 350)
+        window.transient(self.root)
+        window.grab_set()
+        body = ttk.Frame(window, padding=18)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=f"当前账号 {self.account} · 共 {len(rows)} 位好友", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w")
+        ttk.Label(body, text="以下好友当前三项检测结果均为拒绝访问。将尝试加入本人空间限制名单，不会设置仅聊天。空间为所有人可见时会停止并提示，其他结果记入变化历史。", wraplength=500).pack(fill="x", pady=10)
+        accepted = [False]
+        buttons = ttk.Frame(body)
+        buttons.pack(side="bottom", fill="x", pady=(12, 0))
+        def confirm():
+            accepted[0] = True
+            window.destroy()
+        ttk.Button(buttons, text="取消", command=window.destroy).pack(side="right")
+        ttk.Button(buttons, text="确认执行", command=confirm, style="Accent.TButton").pack(side="right", padx=8)
+        listing = self._tree(body, ("name", "uin", "time"), ("好友备注", "QQ 号", "检测时间"), (170, 110, 160))
+        for row in rows:
+            listing.insert("", "end", values=(row.get("name", row["uin"]), row["uin"], row.get("time") or "时间未记录"))
+        window.bind("<Escape>", lambda event: window.destroy())
+        try:
+            self.root.wait_window(window)
+        finally:
+            self._restriction_window = None
+        return accepted[0]
+
+    def apply_restrictions(self):
+        if self.busy:
+            return
+        if not self._online():
+            messagebox.showinfo("请先登录", "请恢复保存的登录状态或扫码，再执行空间访问限制。", parent=self.root)
+            return
+        scope = self._selected_friends() or list(self.friend_rows)
+        rows = [dict(row) for row in scope if all(row.get(key) == "拒绝" for key in STATES)]
+        if not rows:
+            messagebox.showinfo("没有符合条件的好友", "选中好友或当前列表中，没有主页、说说和留言板三项均明确拒绝的检测结果。", parent=self.root)
+            return
+        account, db, client = self.account, self.db, self.client
+        if not self._confirm_space_restrictions(rows) or self.busy or account != self.account or not self._online():
+            return
+        def work(stop):
+            from privacy import reciprocate
+            count = 0
+            for row in rows:
+                if stop.is_set():
+                    break
+                self.messages.put(("status", f"空间访问限制 {count + 1}/{len(rows)} · {row['name']}（{row['uin']}）"))
+                states = {key: row[key] for key in STATES}
+                outcome = reciprocate(client, row["uin"], states, stop)
+                if outcome:
+                    db.note(row["uin"], outcome)
+                    self.messages.put(("status", f"{row['name']} · {outcome}"))
+                self.messages.put(("detection", account))
+                count += 1
+                if outcome and ("所有人可见" in outcome or len(rows) == 1):
+                    return f"{row['name']} · {outcome}"
+                if count < len(rows) and stop.wait(2):
+                    break
+            return f"空间限制处理结束 · 已处理 {count}/{len(rows)} 位，请在变化历史查看具体结果"
+        self._start("正在单独执行空间访问限制…", work)
 
     def open_mood_dialog(self, all_friends=False):
         if not self._online() or self.busy:
@@ -682,7 +841,7 @@ class App:
         self._timer_id = None
         if self.closed or not self.timer_var.get():
             return
-        if time.monotonic() >= self._next_run and not self.busy and self._mood_window is None:
+        if time.monotonic() >= self._next_run and not self.busy and self._mood_window is None and self._restriction_window is None:
             if not self._online():
                 self.timer_var.set(False)
                 return
@@ -797,52 +956,59 @@ class App:
             return f"头像缓存结束 · 已保存 {saved} 个，失败 {failed} 个"
         self._start("正在缓存头像…", work)
 
-    def _refresh(self):
+    def _refresh(self, *, detection_only=False):
         same_account = self._friend_view_account == self.account
         selected_uins = {row["uin"] for row in self._selected_friends()} if same_account else set()
         old_focus = self.friend_tree.focus()
         focused_uin = (self.friend_rows[int(old_focus)]["uin"]
                        if same_account and str(old_focus).isdigit() and int(old_focus) < len(self.friend_rows) else "")
         old_x, old_y = self.friend_tree.xview()[0], self.friend_tree.yview()[0]
+        previous_uins = [r["uin"] for r in self.friend_rows]
+        previous_activity = {r["uin"]: (r.get("archived_posts", 0), r.get("last_post_time", "")) for r in self.friend_rows}
         query = self.search_var.get().strip()
         self.friend_rows = self.db.friends(query) if self.db else []
         if self.only_star_var.get():
             self.friend_rows = [r for r in self.friend_rows if r.get("star")]
-        all_posts = self.db.posts() if self.db else []
-        activity = {}
+        all_posts = [] if detection_only else (self.db.posts() if self.db else [])
+        activity = previous_activity if detection_only else {}
         for post in all_posts:
             count, latest = activity.get(post.get("uin", ""), (0, ""))
             activity[post.get("uin", "")] = (count + 1, max(latest, post.get("time", "")))
         for row in self.friend_rows:
             row["archived_posts"], row["last_post_time"] = activity.get(row["uin"], (0, ""))
-        if self._post_uin and query == self._post_uin:
-            self.post_rows = self.db.posts(uin=self._post_uin) if self.db else []
-        else:
-            self._post_uin = ""
-            self.post_rows = (self.db.posts(query) if query else all_posts) if self.db else []
-        self._author_choices = {"全部好友": ""}
-        author_names = {}
-        for post in all_posts:
-            uin = str(post.get("uin", ""))
-            if uin.isdigit():
-                author_names[uin] = str(post.get("name") or uin)
-        if self._post_uin and self._post_uin not in author_names:
-            friend = next((row for row in self.db.friends() if row["uin"] == self._post_uin), None) if self.db else None
-            author_names[self._post_uin] = str(friend.get("name") or self._post_uin) if friend else self._post_uin
-        for uin, name in sorted(author_names.items(), key=lambda pair: (pair[1], pair[0])):
-            self._author_choices[f"{name}（{uin}）"] = uin
-        self.author_box.configure(values=tuple(self._author_choices))
-        self.author_var.set(next((label for label, uin in self._author_choices.items()
-                                 if uin == self._post_uin), "全部好友"))
-        if self._timeline_account != self.account:
-            self.timeline.set_posts([], self.data / self.account if self.account else None)
-            self._timeline_account = self.account
-        self._timeline_dirty = True
+        if not detection_only:
+            if self._post_uin and query == self._post_uin:
+                self.post_rows = self.db.posts(uin=self._post_uin) if self.db else []
+            else:
+                self._post_uin = ""
+                self.post_rows = (self.db.posts(query) if query else all_posts) if self.db else []
+            self._author_choices = {"全部好友": ""}
+            author_names = {}
+            for post in all_posts:
+                uin = str(post.get("uin", ""))
+                if uin.isdigit():
+                    author_names[uin] = str(post.get("name") or uin)
+            if self._post_uin and self._post_uin not in author_names:
+                friend = next((row for row in self.db.friends() if row["uin"] == self._post_uin), None) if self.db else None
+                author_names[self._post_uin] = str(friend.get("name") or self._post_uin) if friend else self._post_uin
+            for uin, name in sorted(author_names.items(), key=lambda pair: (pair[1], pair[0])):
+                self._author_choices[f"{name}（{uin}）"] = uin
+            self.author_box.configure(values=tuple(self._author_choices))
+            self.author_var.set(next((label for label, uin in self._author_choices.items()
+                                     if uin == self._post_uin), "全部好友"))
+            if self._timeline_account != self.account:
+                self.timeline.set_posts([], self.data / self.account if self.account else None)
+                self._timeline_account = self.account
+            self._timeline_dirty = True
         self.event_rows = self.db.events() if self.db else []
         if query:
             self.event_rows = [r for r in self.event_rows if query.casefold() in " ".join(str(v) for v in r.values()).casefold()]
         for tree, rows in ((self.friend_tree, self.friend_rows), (self.post_tree, self.post_rows), (self.event_tree, self.event_rows)):
-            tree.delete(*tree.get_children())
+            if detection_only and tree is self.post_tree:
+                continue
+            incremental = detection_only and (tree is self.event_tree or previous_uins == [r["uin"] for r in self.friend_rows])
+            if not incremental:
+                tree.delete(*tree.get_children())
             for index, row in enumerate(rows):
                 if tree is self.friend_tree:
                     values = ("★" if row.get("star") else "", row["name"], row["uin"], *(row.get(s, "待检测") for s in STATES), row.get("status", "待检测"), row.get("time", ""), row["archived_posts"], row["last_post_time"])
@@ -850,7 +1016,16 @@ class App:
                     values = (row.get("name", ""), row.get("uin", ""), row.get("time", ""), str(row.get("text", "")).replace("\n", " ")[:250])
                 else:
                     values = tuple(row.get(k, "") for k in ("time", "name", "uin", "event"))
-                tree.insert("", "end", iid=str(index), values=values)
+                iid = str(index)
+                if incremental and tree.exists(iid):
+                    if tuple(str(v) for v in tree.item(iid, "values")) != tuple(str(v) for v in values):
+                        tree.item(iid, values=values)
+                else:
+                    tree.insert("", "end", iid=iid, values=values)
+            if incremental:
+                for iid in tree.get_children():
+                    if int(iid) >= len(rows):
+                        tree.delete(iid)
         self._friend_view_account = self.account
         for index, row in enumerate(self.friend_rows):
             if row["uin"] in selected_uins:
@@ -865,14 +1040,16 @@ class App:
             "friends": len(friends),
             "restricted": sum(any(row.get(s) == "拒绝" for s in STATES) for row in friends),
             "pending": sum(any(row.get(s) in ("未知", "待检测", "未检测", None, "") for s in STATES) for row in friends),
-            "posts": len(all_posts),
+            "posts": self.card_values["posts"].get() if detection_only else len(all_posts),
             "events": len(self.db.events()) if self.db else 0,
         }
         for key, value in values.items():
             self.card_values[key].set(str(value))
-        self._set_detail("")
+        if not detection_only:
+            self._set_detail("")
         self._controls()
-        self._render_timeline()
+        if not detection_only:
+            self._render_timeline()
 
     def _set_detail(self, text):
         self.detail.configure(state="normal")
@@ -945,6 +1122,8 @@ class App:
         if self._pump_id is not None:
             self.root.after_cancel(self._pump_id)
         self._hide_qr()
+        if self._startup_id is not None:
+            self.root.after_cancel(self._startup_id)
         self.root.destroy()
 
 

@@ -26,3 +26,6 @@ cookies*
 *.pem
 .vscode/
 .idea/
+.sessions/
+*.dpapi
+session-*.part
