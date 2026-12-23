@@ -16,7 +16,7 @@ from PIL import Image, ImageTk
 
 BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "QZoneWatch" / "data"
-STATES = ("主页", "说说", "相册", "留言板")
+STATES = ("主页", "说说", "留言板")
 RISK = "这些请求可能留下空间访客或动态浏览记录。当前无法保证无痕，也不能判断对方是否单独屏蔽了你。\n\n继续将访问对方空间接口，是否开始？"
 
 
@@ -141,10 +141,10 @@ class App:
         privacy_bar.pack(fill="x", pady=(0, 9))
         self.reciprocal_check = ttk.Checkbutton(privacy_bar, text="自动对等限制（仅本轮）", variable=self.reciprocal_var)
         self.reciprocal_check.pack(side="left")
-        ttk.Label(privacy_bar, text="仅对主页与所有模块明确拒绝且复核通过的人设置空间禁止访问；不会自动解除。", style="Sub.TLabel").pack(side="left", padx=10)
+        ttk.Label(privacy_bar, text="仅对主页、说说、留言板三项明确拒绝且复核通过的人设置空间禁止访问。", style="Sub.TLabel").pack(side="left", padx=10)
         self.friend_tree = self._tree(friends, ("star", "name", "uin", *STATES, "status", "time", "archived_posts", "last_post_time"),
                                      ("关注", "备注", "QQ号", *STATES, "综合状态", "检测时间", "归档条数", "最新归档发布时间"),
-                                     (50, 140, 115, 65, 65, 65, 65, 110, 155, 85, 160))
+                                     (50, 140, 115, 65, 65, 65, 110, 155, 85, 160))
         self.friend_tree.bind("<Double-1>", self.friend_posts)
         self.friend_tree.bind("<Return>", self.friend_posts)
         pcontrols = ttk.Frame(posts)
@@ -375,10 +375,10 @@ class App:
         if not rows:
             messagebox.showinfo("选择好友", "请先更新好友名单，并选择需要试测的好友。", parent=self.root)
             return
-        if not messagebox.askyesno("确认可能留下访客记录", f"即将检测 {len(rows)} 位好友。\n\n{RISK}", default="no", parent=self.root):
+        if not messagebox.askyesno("确认可能留下访客记录", f"即将检测 {len(rows)} 位好友的主页、说说和留言板。\n\n{RISK}", default="no", parent=self.root):
             return
         reciprocate = bool(self.reciprocal_var.get())
-        if reciprocate and not messagebox.askyesno("确认直接修改自己的空间权限", "本轮将对主页及所有模块均明确拒绝、并通过复核的好友，直接加入自己 QQ 空间的禁止访问名单。此操作不删除 QQ 好友，也不会自动解除限制。\n\n是否授权本轮执行？", default="no", parent=self.root):
+        if reciprocate and not messagebox.askyesno("确认直接修改自己的空间权限", "本轮将对主页、说说、留言板三项均明确拒绝、并通过复核的好友，直接加入自己 QQ 空间的禁止访问名单。此操作不删除 QQ 好友，也不会自动解除限制。\n\n是否授权本轮执行？", default="no", parent=self.root):
             return
         try:
             delay = max(5, min(120, int(self.limit_var.get())))

@@ -25,12 +25,20 @@ class PrivacyTests(unittest.TestCase):
     def run_action(self):
         return reciprocate(self.client, "20001", self.states, self.stop)
 
-    def test_requires_all_four_explicit_denials(self):
-        for value in ("开放", "空", "未知", None):
-            self.states["相册"] = value
-            self.assertEqual(self.run_action(), "")
+    def test_requires_all_three_explicit_denials(self):
+        for module in MODULES:
+            for value in ("开放", "空", "未知", None):
+                states = dict(self.states, **{module: value})
+                self.assertEqual(reciprocate(self.client, "20001", states, self.stop), "")
+            states = {key: value for key, value in self.states.items() if key != module}
+            self.assertEqual(reciprocate(self.client, "20001", states, self.stop), "")
         self.client.home.assert_not_called()
         self.client.session.post.assert_not_called()
+
+    def test_legacy_album_status_does_not_participate(self):
+        self.states["相册"] = "开放"
+        self.assertIn("生效", self.run_action())
+        self.client.session.post.assert_called_once()
 
     def test_recheck_failure_and_invalid_target_never_write(self):
         for state in ("未知", "空", "开放"):

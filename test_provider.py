@@ -49,12 +49,30 @@ class ProviderTests(unittest.TestCase):
     def test_probe_empty_is_distinct_from_unknown_and_rejected(self):
         client = self.client()
         client.home = Mock(return_value="开放")
-        client._query = Mock(side_effect=[{"code": 0, "msglist": [], "usrinfo": {"msgnum": 5}}, {"code": -4009}, {"code": 0, "data": {"commentList": []}}])
-        self.assertEqual(client.probe("20002"), {"主页": "开放", "说说": "未知", "相册": "拒绝", "留言板": "空"})
+        client._query = Mock(side_effect=[{"code": 0, "msglist": [], "usrinfo": {"msgnum": 5}}, {"code": 0, "data": {"commentList": []}}])
+        self.assertEqual(client.probe("20002"), {"主页": "开放", "说说": "未知", "留言板": "空"})
         client._query = Mock(side_effect=provider.ProviderError("network"))
         states = client.probe("20002")
-        self.assertEqual(states["相册"], "未知")
+        self.assertEqual(states["说说"], "未知")
         self.assertEqual(states["留言板"], "未知")
+
+    def test_probe_requests_only_three_selected_endpoints(self):
+        client = self.client()
+        replies = [
+            {"code": 0, "data": {"uin": 20002}},
+            {"code": 0, "msglist": [], "usrinfo": {"msgnum": 0}},
+            {"code": 0, "data": {"commentList": []}},
+        ]
+        client.session.get = Mock(side_effect=[response(json.dumps(item)) for item in replies])
+        client.session.post = Mock()
+        states = client.probe("20002")
+        self.assertEqual(states, {"主页": "开放", "说说": "空", "留言板": "空"})
+        self.assertEqual([call.args[0] for call in client.session.get.call_args_list], [
+            provider.BASE + "base.qzone.qq.com/cgi-bin/user/cgi_userinfo_get_all",
+            provider.BASE + "taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6",
+            provider.BASE + "m.qzone.qq.com/cgi-bin/new/get_msgb",
+        ])
+        client.session.post.assert_not_called()
 
     def test_probe_stops_on_expired_session(self):
         client = self.client()

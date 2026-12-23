@@ -99,6 +99,15 @@ class DesktopTests(unittest.TestCase):
         self.ui.login()
         self.finish()
 
+    def test_friend_table_contains_only_three_permission_columns(self):
+        self.assertEqual(STATES, ("主页", "说说", "留言板"))
+        columns = self.ui.friend_tree["columns"]
+        self.assertNotIn("相册", columns)
+        for column in STATES:
+            self.assertIn(column, columns)
+        self.assertEqual(self.ui.friend_tree.heading("status")["text"], "综合状态")
+        self.assertEqual(self.ui.friend_tree.column("last_post_time")["width"], 160)
+
     def test_startup_and_login_have_no_friend_visits(self):
         self.assertFalse(self.ui.timer_var.get())
         self.assertFalse(self.ui.reciprocal_var.get())

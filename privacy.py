@@ -1,6 +1,6 @@
 """Apply an explicitly enabled reciprocal QQ Space access restriction.
 
-No call originates here unless the caller supplies four explicit denials.
+No call originates here unless the caller supplies three explicit denials.
 The remote blacklist is the authority for confirming a write.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import re
 
 READ_ENDPOINT = "base.qzone.qq.com/cgi-bin/buddy/cgi_get_black"
 WRITE_URL = "https://user.qzone.qq.com/proxy/domain/w.qzone.qq.com/cgi-bin/right/cgi_black_action_new"
-MODULES = ("主页", "说说", "相册", "留言板")
+MODULES = ("主页", "说说", "留言板")
 
 
 def _valid_uin(value):

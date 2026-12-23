@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-MODULES = ("主页", "说说", "相册", "留言板")
+MODULES = ("主页", "说说", "留言板")
 STATES = {"开放", "拒绝", "空", "未知"}
 
 

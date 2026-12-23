@@ -1,4 +1,5 @@
 import csv
+import json
 import tempfile
 import threading
 import unittest
@@ -40,18 +41,45 @@ class ArchiveTests(unittest.TestCase):
         self.store.sync({"20001": "小明"})
         self.store.record("20001", dict.fromkeys(MODULES, "开放"))
         self.assertEqual(self.store.friends()[0]["status"], "正常开放")
-        self.store.record("20001", {"相册": "空"})
+        self.store.record("20001", {"说说": "空"})
         self.assertEqual(self.store.events(), [])
-        self.store.record("20001", {"相册": "未知"})
+        self.store.record("20001", {"说说": "未知"})
         self.assertEqual(self.store.friends()[0]["status"], "待复查")
         self.assertEqual(self.store.events(), [])
-        self.store.record("20001", {"相册": "拒绝"})
+        self.store.record("20001", {"说说": "拒绝"})
         self.assertEqual(self.store.friends()[0]["status"], "部分开放")
         self.assertEqual(len(self.store.events()), 1)
         self.store.record("20001", dict.fromkeys(MODULES, "拒绝"))
         self.assertEqual(self.store.friends()[0]["status"], "拒绝访问")
         self.store.record("20001", {"主页": "空"})
         self.assertIn("变为可访问", self.store.events()[0]["event"])
+
+    def test_legacy_album_state_is_preserved_but_excluded_from_results(self):
+        self.store.sync({"20001": "小明"})
+        old_states = dict.fromkeys(MODULES, "开放")
+        old_states["相册"] = "拒绝"
+        encoded = json.dumps(old_states, ensure_ascii=False)
+        with self.store._db:
+            self.store._db.execute("UPDATE friends SET states=?,baseline=? WHERE uin=?",
+                                   (encoded, encoded, "20001"))
+        self.store.note("20001", "相册由可访问变为拒绝访问")
+        row = self.store.friends()[0]
+        self.assertEqual(row["status"], "正常开放")
+        self.assertNotIn("相册", row)
+        self.assertEqual(self.store.stats()["restricted"], 0)
+        self.assertEqual(self.store.stats()["pending"], 0)
+        target = self.root / "legacy.csv"
+        export(target, [row])
+        with target.open(encoding="utf-8-sig", newline="") as handle:
+            self.assertNotIn("相册", next(csv.reader(handle)))
+        self.store.record("20001", dict.fromkeys(MODULES, "拒绝"))
+        self.assertEqual(self.store.friends()[0]["status"], "拒绝访问")
+        self.assertEqual(len(self.store.events()), 4)
+        raw = self.store._db.execute("SELECT states FROM friends WHERE uin=?", ("20001",)).fetchone()[0]
+        self.assertEqual(json.loads(raw)["相册"], "拒绝")
+        self.assertIn("相册", self.store.events()[-1]["event"])
+        with self.assertRaises(ValueError):
+            self.store.record("20001", {"相册": "开放"})
 
     def test_archive_dedup_retention_search_and_media_retry(self):
         calls = []

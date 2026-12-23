@@ -408,7 +408,6 @@ class Client:
         check_cancelled()
         requests_to_make = {
             "说说": ("taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6", {"uin": uin, "ftype": "0", "sort": "0", "pos": "0", "num": "1", "replynum": "0", "code_version": "1", "format": "jsonp", "callback": "shine_Callback"}),
-            "相册": ("photo.qzone.qq.com/fcgi-bin/fcg_list_album_v3", {"hostUin": uin, "uin": self.uin, "appid": "4", "format": "jsonp", "callback": "shine_Callback", "inCharset": "utf-8", "outCharset": "utf-8", "source": "qzone", "plat": "qzone", "notice": "0", "filter": "1", "pageStart": "0", "pageNum": "1", "mode": "2"}),
             "留言板": ("m.qzone.qq.com/cgi-bin/new/get_msgb", {"uin": self.uin, "hostUin": uin, "start": "0", "num": "1", "format": "jsonp", "inCharset": "utf-8", "outCharset": "utf-8", "hostword": "0", "iNotice": "0"}),
         }
         answer = {"主页": self.home(uin)}
@@ -424,9 +423,6 @@ class Client:
                     if name == "说说":
                         records = result.get("msglist")
                         state = "开放" if isinstance(records, list) and records else "空" if records == [] and int(result.get("usrinfo", {}).get("msgnum", 0)) == 0 else "未知"
-                    elif name == "相册":
-                        records = data.get("albumListModeSort", data.get("albumList")) if isinstance(data, dict) else None
-                        state = "开放" if isinstance(records, list) and records else "空" if records == [] else "未知"
                     elif name == "留言板":
                         records = data.get("commentList") if isinstance(data, dict) else None
                         state = "开放" if isinstance(records, list) and records else "空" if records == [] else "未知"
