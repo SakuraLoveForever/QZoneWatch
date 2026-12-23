@@ -556,5 +556,81 @@ class DesktopTests(unittest.TestCase):
         self.assertAlmostEqual(self.ui.friend_tree.yview()[0], previous, delta=.02)
 
 
+    def test_timeline_is_default_and_tab_gives_browsing_space(self):
+        self.ui.open_account("123456")
+        self.ui.db.saved = [{"id": "12345:a", "uin": "12345", "name": "好友", "text": "正文", "time": "2026-12-23 12:00:00"}]
+        self.ui._refresh()
+        with patch.object(self.ui.timeline, "set_posts", wraps=self.ui.timeline.set_posts) as render:
+            self.ui.notebook.select(1)
+            self.root.geometry("1000x680")
+            self.root.update()
+            self.assertEqual(self.ui.post_view_var.get(), "timeline")
+            self.assertTrue(self.ui.timeline.winfo_ismapped())
+            self.assertFalse(self.ui.post_list_panes.winfo_ismapped())
+            self.assertFalse(self.ui.cards_frame.winfo_ismapped())
+            self.assertFalse(self.ui.risk_label.winfo_ismapped())
+            self.assertGreater(self.ui.timeline.winfo_height(), 280)
+            render.assert_called_once()
+            self.ui.notebook.select(0)
+            self.root.update()
+            self.assertTrue(self.ui.cards_frame.winfo_ismapped())
+            self.assertTrue(self.ui.risk_label.winfo_ismapped())
+            render.reset_mock()
+            self.ui._refresh()
+            render.assert_not_called()
+        self.client.feed.assert_not_called()
+        self.client.probe.assert_not_called()
+
+    def test_timeline_list_switch_author_filter_and_all(self):
+        self.ui.open_account("123456")
+        self.ui.db.saved = [{"id": "12345:a", "uin": "12345", "name": "同名", "text": "first"},
+                            {"id": "912345:b", "uin": "912345", "name": "同名", "text": "second"}]
+        self.ui._refresh()
+        self.ui.filter_author("12345")
+        self.root.update()
+        self.assertEqual([post["uin"] for post in self.ui.post_rows], ["12345"])
+        self.assertIn("12345", self.ui.author_var.get())
+        self.ui.post_view_var.set("list")
+        self.ui._post_view_changed()
+        self.root.update()
+        self.assertTrue(self.ui.post_list_panes.winfo_ismapped())
+        self.assertFalse(self.ui.timeline.winfo_ismapped())
+        self.ui.all_post_authors()
+        self.assertEqual(len(self.ui.post_rows), 2)
+        self.assertEqual(self.ui.author_var.get(), "全部好友")
+        self.ui.filter_author("88888")
+        self.assertEqual(self.ui.post_rows, [])
+        self.assertIn("88888", self.ui.author_var.get())
+        self.assertEqual(self.ui.post_view_var.get(), "timeline")
+
+    def test_timeline_account_change_clears_old_cards_even_when_hidden(self):
+        self.ui.open_account("123456")
+        self.ui.db.saved = [{"id": "12345:a", "uin": "12345", "text": "private"}]
+        self.ui.filter_author("12345")
+        self.root.update()
+        self.ui.notebook.select(0)
+        self.root.update()
+        with patch.object(self.ui.timeline, "set_posts", wraps=self.ui.timeline.set_posts) as render:
+            self.ui.open_account("667788")
+            render.assert_called_once_with([], Path(self.tmp.name) / "667788")
+        self.assertEqual(self.ui.post_rows, [])
+        self.assertEqual(self.ui.author_var.get(), "全部好友")
+
+    def test_cache_avatars_requires_explicit_action_and_uses_current_scope(self):
+        self.ui.open_account("123456")
+        self.ui.db.saved = [{"id": "12345:a", "uin": "12345", "text": "a"},
+                            {"id": "912345:b", "uin": "912345", "text": "b"}]
+        self.ui.filter_author("12345")
+        with patch("avatar_cache.cache_avatar", return_value=True) as cache:
+            with patch("app.messagebox.askyesno", return_value=False):
+                self.ui.cache_avatars()
+            cache.assert_not_called()
+            with patch("app.messagebox.askyesno", return_value=True):
+                self.ui.cache_avatars()
+                self.finish()
+        cache.assert_called_once_with("12345", Path(self.tmp.name) / "123456", self.ui.stop)
+        self.client.feed.assert_not_called()
+        self.client.probe.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

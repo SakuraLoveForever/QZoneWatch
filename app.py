@@ -13,6 +13,7 @@ from tkinter import ttk, messagebox, filedialog
 from typing import Callable
 
 from PIL import Image, ImageTk
+from timeline import Timeline
 
 BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "QZoneWatch" / "data"
@@ -43,6 +44,9 @@ class App:
         self._mood_paused = False
         self._post_uin = ""
         self._friend_view_account = ""
+        self._timeline_dirty = True
+        self._timeline_account = ""
+        self._author_choices = {"全部好友": ""}
         self.friend_rows = []
         self.post_rows = []
         self.event_rows = []
@@ -56,6 +60,8 @@ class App:
         self.media_var = tk.BooleanVar(value=True)
         self.only_star_var = tk.BooleanVar(value=False)
         self.reciprocal_var = tk.BooleanVar(value=False)
+        self.post_view_var = tk.StringVar(value="timeline")
+        self.author_var = tk.StringVar(value="全部好友")
         self._style()
         self._build()
         self._refresh_accounts()
@@ -101,9 +107,10 @@ class App:
         self.account_box.pack(side="right", padx=10)
         self.account_box.bind("<<ComboboxSelected>>", lambda _: self.open_account(self.account_var.get()))
         ttk.Label(header, text="本地账号", style="Sub.TLabel").pack(side="right")
-        ttk.Label(main, text="权限检测可能留痕。拒绝访问只代表当前账号无法读取，无法判断是否被单独屏蔽。",
-                  foreground="#955b17", padding=(0, 12)).pack(fill="x")
-        cards = ttk.Frame(main)
+        self.risk_label = ttk.Label(main, text="权限检测可能留痕。拒绝访问只代表当前账号无法读取，无法判断是否被单独屏蔽。",
+                  foreground="#955b17", padding=(0, 12))
+        self.risk_label.pack(fill="x")
+        cards = self.cards_frame = ttk.Frame(main)
         cards.pack(fill="x", pady=(0, 15))
         self.card_values = {}
         for index, (key, name) in enumerate((("friends", "当前好友"), ("restricted", "存在明确拒绝"), ("pending", "待检测 / 复查"), ("posts", "已归档动态"), ("events", "变化记录"))):
@@ -114,7 +121,7 @@ class App:
             self.card_values[key] = value
             ttk.Label(card, textvariable=value, style="Number.TLabel").pack(anchor="w")
             ttk.Label(card, text=name, style="Card.TLabel").pack(anchor="w")
-        toolbar = ttk.Frame(main)
+        toolbar = self.toolbar = ttk.Frame(main)
         toolbar.pack(fill="x", pady=(0, 12))
         self.search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=30)
         self.search_entry.pack(side="left")
@@ -141,6 +148,7 @@ class App:
         self.notebook.add(friends, text="好友与权限")
         self.notebook.add(posts, text="动态归档")
         self.notebook.add(events, text="变化历史")
+        self.notebook.bind("<<NotebookTabChanged>>", self._post_tab_changed)
         controls = ttk.Frame(friends)
         controls.pack(fill="x", pady=(0, 10))
         self.sync_button = ttk.Button(controls, text="更新好友名单", command=self.sync_friends)
@@ -181,8 +189,21 @@ class App:
         self.timer_check.pack(side="left")
         ttk.Spinbox(pcontrols, from_=10, to=1440, textvariable=self.interval_var, width=5).pack(side="left", padx=3)
         ttk.Label(pcontrols, text="分钟 · 仅程序运行时生效", style="Sub.TLabel").pack(side="left")
-        panes = ttk.Panedwindow(posts, orient="vertical")
-        panes.pack(fill="both", expand=True)
+        browse = ttk.Frame(posts)
+        browse.pack(fill="x", pady=(0, 8))
+        ttk.Radiobutton(browse, text="时间线", variable=self.post_view_var, value="timeline", command=self._post_view_changed).pack(side="left")
+        ttk.Radiobutton(browse, text="列表", variable=self.post_view_var, value="list", command=self._post_view_changed).pack(side="left", padx=(3, 16))
+        self.author_box = ttk.Combobox(browse, textvariable=self.author_var, state="readonly", width=25, values=("全部好友",))
+        self.author_box.pack(side="left")
+        self.author_box.bind("<<ComboboxSelected>>", self._author_selected)
+        ttk.Button(browse, text="全部好友", command=self.all_post_authors).pack(side="left", padx=5)
+        self.avatar_button = ttk.Button(browse, text="缓存头像", command=self.cache_avatars)
+        self.avatar_button.pack(side="right")
+        self.posts_body = ttk.Frame(posts)
+        self.posts_body.pack(fill="both", expand=True)
+        self.timeline = Timeline(self.posts_body, on_author=self.filter_author)
+        self.timeline.pack(fill="both", expand=True)
+        panes = self.post_list_panes = ttk.Panedwindow(self.posts_body, orient="vertical")
         upper = ttk.Frame(panes)
         lower = ttk.Frame(panes)
         panes.add(upper, weight=3)
@@ -248,6 +269,7 @@ class App:
             self.search_var.set("")
             self.only_star_var.set(False)
             self._post_uin = ""
+            self.author_var.set("全部好友")
             self.reciprocal_var.set(False)
         self.status_var.set(f"本地账号 {account} · " + ("已登录" if self._online() else "离线浏览"))
         self._refresh_accounts()
@@ -267,6 +289,7 @@ class App:
         self.account_box.configure(state="disabled" if self.busy else "readonly")
         self.cancel_button.configure(state="normal" if self.busy else "disabled")
         self.export_dir_button.configure(state="normal" if self.db else "disabled")
+        self.avatar_button.configure(state="normal" if self.db and self.post_rows and not self.busy else "disabled")
         if self._mood_window is not None:
             running = self.busy and self.mood_queue is not None
             for button in (self.mood_pause_button, self.mood_skip_button):
@@ -689,15 +712,90 @@ class App:
 
     def search(self):
         self._post_uin = ""
+        self.author_var.set("全部好友")
         self._refresh()
 
     def friend_posts(self, _=None):
         rows = self._selected_friends()
         if rows:
-            self._post_uin = rows[0]["uin"]
-            self.search_var.set(self._post_uin)
-            self.notebook.select(1)
-            self._refresh()
+            self.filter_author(rows[0]["uin"])
+
+    def filter_author(self, uin):
+        if not str(uin).isdigit():
+            return
+        self._post_uin = str(uin)
+        self.search_var.set(self._post_uin)
+        self.post_view_var.set("timeline")
+        self.notebook.select(1)
+        self._refresh()
+        self._post_view_changed()
+
+    def _author_selected(self, _=None):
+        uin = self._author_choices.get(self.author_var.get(), "")
+        if uin:
+            self.filter_author(uin)
+        else:
+            self.all_post_authors()
+
+    def all_post_authors(self):
+        self._post_uin = ""
+        self.search_var.set("")
+        self.author_var.set("全部好友")
+        self._refresh()
+
+    def _post_tab_changed(self, _=None):
+        if not hasattr(self, "timeline"):
+            return
+        posts_visible = self.notebook.index(self.notebook.select()) == 1
+        if posts_visible:
+            self.risk_label.pack_forget()
+            self.cards_frame.pack_forget()
+        elif not self.cards_frame.winfo_manager():
+            self.risk_label.pack(fill="x", before=self.toolbar)
+            self.cards_frame.pack(fill="x", pady=(0, 15), before=self.toolbar)
+        self._render_timeline()
+
+    def _post_view_changed(self):
+        if self.post_view_var.get() == "timeline":
+            self.post_list_panes.pack_forget()
+            self.timeline.pack(fill="both", expand=True)
+            self._render_timeline()
+        else:
+            self.timeline.pack_forget()
+            self.post_list_panes.pack(fill="both", expand=True)
+
+    def _render_timeline(self):
+        if (self._timeline_dirty and self.notebook.index(self.notebook.select()) == 1
+                and self.post_view_var.get() == "timeline"):
+            directory = self.data / self.account if self.account else None
+            self.timeline.set_posts(self.post_rows, directory)
+            self._timeline_dirty = False
+
+    def cache_avatars(self):
+        if self.busy or not self.db or not self.post_rows:
+            return
+        authors = list(dict.fromkeys(str(post.get("uin", "")) for post in self.post_rows
+                                     if str(post.get("uin", "")).isdigit()))
+        if not authors:
+            return
+        if not messagebox.askyesno("缓存头像", f"将从腾讯头像服务读取当前结果中 {len(authors)} 位作者的公开头像并保存到本账号目录。是否开始？", default="no", parent=self.root):
+            return
+        from avatar_cache import cache_avatar
+        directory = self.data / self.account
+        def work(stop):
+            saved = failed = 0
+            for index, uin in enumerate(authors, 1):
+                if stop.is_set():
+                    break
+                self.messages.put(("status", f"缓存头像 {index}/{len(authors)}"))
+                try:
+                    saved += bool(cache_avatar(uin, directory, stop))
+                except Exception:
+                    failed += 1
+                if index < len(authors) and stop.wait(0.3):
+                    break
+            return f"头像缓存结束 · 已保存 {saved} 个，失败 {failed} 个"
+        self._start("正在缓存头像…", work)
 
     def _refresh(self):
         same_account = self._friend_view_account == self.account
@@ -721,7 +819,25 @@ class App:
             self.post_rows = self.db.posts(uin=self._post_uin) if self.db else []
         else:
             self._post_uin = ""
-            self.post_rows = self.db.posts(query) if self.db else []
+            self.post_rows = (self.db.posts(query) if query else all_posts) if self.db else []
+        self._author_choices = {"全部好友": ""}
+        author_names = {}
+        for post in all_posts:
+            uin = str(post.get("uin", ""))
+            if uin.isdigit():
+                author_names[uin] = str(post.get("name") or uin)
+        if self._post_uin and self._post_uin not in author_names:
+            friend = next((row for row in self.db.friends() if row["uin"] == self._post_uin), None) if self.db else None
+            author_names[self._post_uin] = str(friend.get("name") or self._post_uin) if friend else self._post_uin
+        for uin, name in sorted(author_names.items(), key=lambda pair: (pair[1], pair[0])):
+            self._author_choices[f"{name}（{uin}）"] = uin
+        self.author_box.configure(values=tuple(self._author_choices))
+        self.author_var.set(next((label for label, uin in self._author_choices.items()
+                                 if uin == self._post_uin), "全部好友"))
+        if self._timeline_account != self.account:
+            self.timeline.set_posts([], self.data / self.account if self.account else None)
+            self._timeline_account = self.account
+        self._timeline_dirty = True
         self.event_rows = self.db.events() if self.db else []
         if query:
             self.event_rows = [r for r in self.event_rows if query.casefold() in " ".join(str(v) for v in r.values()).casefold()]
@@ -756,6 +872,7 @@ class App:
             self.card_values[key].set(str(value))
         self._set_detail("")
         self._controls()
+        self._render_timeline()
 
     def _set_detail(self, text):
         self.detail.configure(state="normal")
