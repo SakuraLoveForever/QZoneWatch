@@ -1461,11 +1461,13 @@
   // --------------------------------------------------------------------------
   const bootCtrl = (() => {
     const REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const MIN_DURATION_MS = REDUCED ? 260 : 1850;
+    const MIN_DURATION_MS = REDUCED ? 260 : 2150;
     const EXIT_MS = REDUCED ? 160 : 480;
     let active = true;
     let ready = false;
     let minDone = false;
+    let shownTriggered = false;
+    let skipped = false;
     let timers = [];
 
     function clearTimers() {
@@ -1482,8 +1484,9 @@
       if (fillEl) fillEl.style.width = `${pct}%`;
     }
 
-    function finishNow() {
+    function finishNow(userSkipped = false) {
       if (!active) return;
+      if (userSkipped) skipped = true;
       active = false;
       clearTimers();
       setStage('04/04', '暗夜哨兵已就绪 · ENTERING WORKSPACE', 100);
@@ -1498,7 +1501,20 @@
     }
 
     function maybeFinish() {
-      if (active && ready && minDone) finishNow();
+      if (active && ready && minDone) finishNow(false);
+    }
+
+    function restartVisualStage(splash) {
+      const stage = splash.querySelector('.boot-stage');
+      if (stage) {
+        const clone = stage.cloneNode(true);
+        stage.replaceWith(clone);
+      }
+      const scan = splash.querySelector('.boot-scanline');
+      if (scan) {
+        const cloneScan = scan.cloneNode(true);
+        scan.replaceWith(cloneScan);
+      }
     }
 
     function start(isReplay = false) {
@@ -1513,12 +1529,8 @@
       minDone = false;
       if (isReplay) {
         ready = true;
-        // Re-trigger CSS keyframe choreography cleanly on replay
-        const stage = splash.querySelector('.boot-stage');
-        if (stage) {
-          const clone = stage.cloneNode(true);
-          stage.replaceWith(clone);
-        }
+        skipped = false;
+        restartVisualStage(splash);
       }
       document.body.classList.add('is-booting');
       splash.classList.remove('is-gone', 'is-exiting');
@@ -1528,13 +1540,23 @@
         timers.push(setTimeout(() => { minDone = true; maybeFinish(); }, MIN_DURATION_MS));
         return;
       }
-      timers.push(setTimeout(() => setStage('02/04', '挂载本地归档与媒体通道 · 127.0.0.1', 56), 460));
-      timers.push(setTimeout(() => setStage('03/04', '同步工作区遥测与本地账号', 84), 980));
-      timers.push(setTimeout(() => setStage('04/04', '暗夜哨兵已就绪 · ENTERING WORKSPACE', 100), 1480));
+      timers.push(setTimeout(() => setStage('02/04', '挂载本地归档与媒体通道 · 127.0.0.1', 56), 540));
+      timers.push(setTimeout(() => setStage('03/04', '同步工作区遥测与本地账号', 84), 1120));
+      timers.push(setTimeout(() => setStage('04/04', '暗夜哨兵已就绪 · ENTERING WORKSPACE', 100), 1720));
       timers.push(setTimeout(() => {
         minDone = true;
         maybeFinish();
       }, MIN_DURATION_MS));
+    }
+
+    function onWindowVisible() {
+      if (shownTriggered || skipped) return;
+      shownTriggered = true;
+      // Ensure the user sees the full shield-trace -> eye-lock sequence once the window is in foreground
+      const splash = $('boot-splash');
+      if (!splash) return;
+      restartVisualStage(splash);
+      start(false);
     }
 
     function markReady() {
@@ -1546,23 +1568,24 @@
       const splash = $('boot-splash');
       if (splash) {
         splash.addEventListener('click', () => {
-          if (active) finishNow();
+          if (active) finishNow(true);
         });
       }
       document.addEventListener('keydown', (e) => {
         if (!active) return;
         if (e.key === 'Escape' || e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
-          finishNow();
+          finishNow(true);
         }
       });
       const replayBtn = $('btn-replay-boot');
       if (replayBtn) {
         replayBtn.addEventListener('click', () => start(true));
       }
+      window.__qzwWindowVisible = onWindowVisible;
     }
 
-    return { start, markReady, finishNow, bindSkip };
+    return { start, markReady, finishNow, bindSkip, onWindowVisible };
   })();
 
   // --------------------------------------------------------------------------

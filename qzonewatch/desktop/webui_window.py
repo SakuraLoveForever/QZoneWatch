@@ -64,19 +64,91 @@ def _apply_win32_icon(hwnd: int) -> None:
         pass
 
 
-def _apply_win11_obsidian_chrome(window) -> None:
-    """Style the native Windows 10/11 titlebar, border, and icon to match Obsidian Telemetry."""
+def _resolve_hwnd(window) -> int | None:
     if sys.platform != "win32":
-        return
+        return None
     try:
-        hwnd = None
         native = getattr(window, "native", None)
         if native is not None:
             handle = getattr(native, "Handle", None)
             if handle is not None:
                 hwnd = int(handle.ToInt64()) if hasattr(handle, "ToInt64") else int(handle)
-        if not hwnd:
-            hwnd = ctypes.windll.user32.FindWindowW(None, WINDOW_TITLE)
+                if hwnd:
+                    return hwnd
+        hwnd = ctypes.windll.user32.FindWindowW(None, WINDOW_TITLE)
+        return int(hwnd) if hwnd else None
+    except Exception:
+        return None
+
+
+def _bring_to_foreground(window) -> bool:
+    """Reliably raise and activate the window to the Windows 10/11 foreground on launch."""
+    if sys.platform != "win32":
+        return False
+    hwnd = _resolve_hwnd(window)
+    if not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        sw_show = 5
+        sw_restore = 9
+        hwnd_topmost = ctypes.c_void_p(-1)
+        hwnd_notopmost = ctypes.c_void_p(-2)
+        swp_flags = 0x0001 | 0x0002 | 0x0040  # NOSIZE | NOMOVE | SHOWWINDOW
+
+        user32.ShowWindow(hwnd, sw_restore if user32.IsIconic(hwnd) else sw_show)
+
+        # Allow this process to take foreground cleanly on launch
+        user32.AllowSetForegroundWindow(0xFFFFFFFF)
+
+        fg_hwnd = user32.GetForegroundWindow()
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+        win_tid = user32.GetWindowThreadProcessId(hwnd, None)
+        cur_tid = kernel32.GetCurrentThreadId()
+
+        attached_fg = False
+        attached_win = False
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if win_tid and win_tid != cur_tid and win_tid != fg_tid:
+            attached_win = bool(user32.AttachThreadInput(cur_tid, win_tid, True))
+        try:
+            # Momentary TOPMOST -> NOTOPMOST lifts above Explorer/browser without staying pinned
+            user32.SetWindowPos(hwnd, hwnd_topmost, 0, 0, 0, 0, swp_flags)
+            user32.SetWindowPos(hwnd, hwnd_notopmost, 0, 0, 0, 0, swp_flags)
+            user32.BringWindowToTop(hwnd)
+            if not user32.SetForegroundWindow(hwnd):
+                # Fallback: harmless Alt key press lifts Win32 foreground lock
+                vk_menu = 0x12
+                keyeventf_keyup = 0x0002
+                user32.keybd_event(vk_menu, 0, 0, 0)
+                user32.keybd_event(vk_menu, 0, keyeventf_keyup, 0)
+                user32.SetForegroundWindow(hwnd)
+            user32.SetActiveWindow(hwnd)
+        finally:
+            if attached_win:
+                user32.AttachThreadInput(cur_tid, win_tid, False)
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+        native = getattr(window, "native", None)
+        if native is not None:
+            try:
+                native.Activate()
+            except Exception:
+                pass
+        return bool(user32.GetForegroundWindow() == hwnd)
+    except Exception:
+        return False
+
+
+def _apply_win11_obsidian_chrome(window) -> None:
+    """Style the native Windows 10/11 titlebar, border, and icon to match Obsidian Telemetry."""
+    if sys.platform != "win32":
+        return
+    try:
+        hwnd = _resolve_hwnd(window)
         if not hwnd:
             return
 
@@ -157,14 +229,21 @@ def run(*, data: Path = DATA, debug: bool = False) -> None:
         background_color="#07090D",
         text_select=True,
         resizable=True,
+        focus=True,
     )
     window_ref["win"] = win
 
     def on_shown():
         _apply_win11_obsidian_chrome(win)
+        _bring_to_foreground(win)
 
     def on_loaded():
         _apply_win11_obsidian_chrome(win)
+        _bring_to_foreground(win)
+        try:
+            win.evaluate_js("window.__qzwWindowVisible && window.__qzwWindowVisible();")
+        except Exception:
+            pass
         backend.restore_last_if_idle()
 
     def on_closed():
