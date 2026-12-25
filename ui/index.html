@@ -181,7 +181,7 @@
                 <option value="">未加载账号</option>
               </select>
             </div>
-            <span id="online-badge" class="badge badge-muted">离线</span>
+            <button id="online-badge" class="badge badge-muted badge-clickable" type="button" title="当前离线">离线</button>
           </div>
           <div class="account-actions">
             <button id="btn-open-login" class="btn btn-primary btn-sm" type="button">授权 / 登录</button>
@@ -613,6 +613,7 @@
         <span>使用 Windows DPAPI 加密保存登录状态（仅当前 Windows 用户可读）</span>
       </label>
       <div class="modal-footer-btns">
+        <button id="btn-verify-session" class="btn btn-secondary btn-sm" type="button">检测 CK 有效性</button>
         <button id="btn-restore-session" class="btn btn-secondary btn-sm" type="button">恢复已保存登录</button>
         <button id="btn-forget-session" class="btn btn-danger btn-sm" type="button">退出并忘记登录</button>
       </div>

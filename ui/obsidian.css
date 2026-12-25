@@ -288,6 +288,21 @@ body.is-booting .app-shell {
   cursor: not-allowed;
 }
 
+.badge-clickable {
+  cursor: pointer;
+  transition: transform 140ms ease, filter 160ms ease, border-color 160ms ease;
+}
+
+.badge-clickable:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.16);
+}
+
+.badge-clickable:disabled {
+  cursor: default;
+  opacity: 0.82;
+}
+
 .radio-card-danger:has(input:checked) {
   border-color: var(--danger-border);
   background: var(--danger-bg);

@@ -469,6 +469,41 @@ class WebUIBackendTests(unittest.TestCase):
         self.assertEqual(res3["state"]["accounts"], [])
         self.assertEqual(res3["state"]["account"], "")
 
+    def test_verify_session_healthy_rate_limited_and_expired(self):
+        from qzonewatch.core.provider import SessionExpired
+
+        # Offline without saved session -> clean error
+        self.assertFalse(self.backend.verify_session()["ok"])
+
+        # Sign in -> healthy check probes owner's own UIN and emits healthy notice
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        self.events_emitted.clear()
+        self.assertTrue(self.backend.verify_session()["ok"])
+        _wait_idle(self.backend)
+        self.client.probe.assert_called_with("998877", stop=self.backend.stop)
+        notices = [p.get("message", "") for t, p in self.events_emitted if t == "notice"]
+        self.assertTrue(any("CK 有效" in m and "均正常" in m for m in notices), notices)
+
+        # Rate-limited probe (all 未知) -> keeps online, emits rate-limit warning
+        self.events_emitted.clear()
+        self.client.probe.side_effect = lambda u, stop=None: dict.fromkeys(STATES, "未知")
+        self.assertTrue(self.backend.verify_session()["ok"])
+        _wait_idle(self.backend)
+        self.assertTrue(self.backend.get_state()["online"])
+        notices = [p.get("message", "") for t, p in self.events_emitted if t == "notice"]
+        self.assertTrue(any("限频" in m for m in notices), notices)
+
+        # Expired CK -> drops online state, forgets saved session, notifies user
+        self.events_emitted.clear()
+        self.client.friends.side_effect = SessionExpired("expired")
+        self.assertTrue(self.backend.verify_session()["ok"])
+        _wait_idle(self.backend)
+        self.assertFalse(self.backend.get_state()["online"])
+        self.assertFalse(self.sessions.has(self.root, "998877"))
+        notices = [p.get("message", "") for t, p in self.events_emitted if t == "notice"]
+        self.assertTrue(any("失效" in m for m in notices), notices)
+
 
 if __name__ == "__main__":
     unittest.main()

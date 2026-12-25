@@ -244,11 +244,20 @@
 
     const badge = $('online-badge');
     if (st.online) {
-      badge.className = 'badge badge-ok';
+      badge.className = 'badge badge-ok badge-clickable';
       badge.textContent = '在线';
-    } else {
-      badge.className = 'badge badge-muted';
+      badge.title = '点击检测当前账号 CK 与探测通道是否有效';
+      badge.disabled = st.busy;
+    } else if (st.has_saved_session) {
+      badge.className = 'badge badge-muted badge-clickable';
       badge.textContent = '离线';
+      badge.title = '点击验证并恢复本机保存的登录态';
+      badge.disabled = st.busy;
+    } else {
+      badge.className = 'badge badge-muted badge-clickable';
+      badge.textContent = '离线';
+      badge.title = '当前离线 · 请先授权或扫码登录';
+      badge.disabled = true;
     }
 
     const quickBtn = $('btn-session-quick');
@@ -734,6 +743,8 @@
     $('btn-login-local').disabled = st.busy;
     $('btn-login-qr').disabled = st.busy;
     $('chk-save-session').disabled = st.busy;
+    const verifyBtn = $('btn-verify-session');
+    if (verifyBtn) verifyBtn.disabled = st.busy || (!st.online && !st.has_saved_session);
     $('btn-restore-session').disabled = st.busy || !st.has_saved_session;
     $('btn-forget-session').disabled = st.busy || !st.account;
   }
@@ -961,6 +972,11 @@
       }
     });
 
+    const triggerVerifySession = async () => {
+      const res = await api().verify_session();
+      if (!res.ok && res.error) showToast(res.error);
+    };
+    $('online-badge').addEventListener('click', triggerVerifySession);
     $('btn-open-login').addEventListener('click', () => $('dialog-login').showModal());
     const syncRemoveAccountModal = () => {
       const mode = document.querySelector('input[name="remove-account-mode"]:checked')?.value || 'session';
@@ -1385,6 +1401,11 @@
         e.target.checked = !e.target.checked;
         if (res.error) showToast(res.error);
       }
+    });
+    $('btn-verify-session').addEventListener('click', async () => {
+      const res = await api().verify_session();
+      if (res.ok) $('dialog-login').close();
+      else if (res.error) showToast(res.error);
     });
     $('btn-restore-session').addEventListener('click', async () => {
       const res = await api().restore_session();

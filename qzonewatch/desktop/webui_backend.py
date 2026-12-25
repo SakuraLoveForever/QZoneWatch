@@ -550,6 +550,7 @@ class WebUIBackend:
                         self.online_account = ""
                         self._cancel_timer()
                     self._set_status("登录已过期，请重新本机授权或扫码")
+                    self._emit("notice", {"message": "当前账号 CK 已失效，请重新本机授权或扫码登录"})
                     if self.account == task_account:
                         try:
                             self.sessions.forget(self.data, task_account)
@@ -719,6 +720,52 @@ class WebUIBackend:
             self._set_status("已恢复保存的登录状态 · 可以执行无痕检测或抓取")
 
         started = self._start("正在验证已保存的登录状态", work, done)
+        return {"ok": started}
+
+    def verify_session(self) -> dict:
+        if self.busy:
+            return {"ok": False, "error": "任务正在运行，请先停止后再检测"}
+        if not self.account:
+            return {"ok": False, "error": "请先选择或登录本地账号"}
+        if not self._online():
+            if self.sessions.has(self.data, self.account):
+                return self.restore_session()
+            return {"ok": False, "error": "当前离线且无已保存会话，请先授权或扫码登录"}
+
+        client = self.client
+        account = self.account
+
+        def work(stop):
+            friends = client.friends()
+            if stop.is_set():
+                return None
+            try:
+                modules = client.probe(account, stop=stop)
+            except TypeError:
+                modules = client.probe(account)
+            return {"friends_count": len(friends or {}), "modules": dict(modules or {})}
+
+        def done(result):
+            if not isinstance(result, dict):
+                return
+            modules = result.get("modules") or {}
+            ok_modules = [m for m in STATES if modules.get(m) and modules.get(m) != "未知"]
+            unknown_modules = [m for m in STATES if m not in ok_modules]
+            if len(ok_modules) == len(STATES):
+                if self.save_session and self._online():
+                    try:
+                        self.sessions.save(client, self.data)
+                    except OSError:
+                        pass
+                msg = "CK 有效 · 好友接口与三项权限探测通道均正常"
+            elif ok_modules:
+                msg = f"CK 有效 · {'/'.join(ok_modules)} 探测正常，{'/'.join(unknown_modules)} 返回未知（可能轻微限频）"
+            else:
+                msg = "CK 登录态仍有效，但三项探测接口均返回未知（疑似限频），建议切到「稳健」档位稍后再测"
+            self._set_status(msg)
+            self._emit("notice", {"message": msg})
+
+        started = self._start("正在检测当前账号 CK 与探测通道有效性", work, done)
         return {"ok": started}
 
     def forget_session(self) -> dict:
