@@ -97,6 +97,7 @@ class WebUIBackend:
         emit: Callable[[str, Any], None] | None = None,
         save_dialog: Callable[[str, str, str], str | None] | None = None,
         media_token: str = "",
+        auto_avatars: bool = False,
     ):
         self.data = Path(data)
         self.client_factory = client_factory
@@ -107,6 +108,7 @@ class WebUIBackend:
         self._emit_fn = emit
         self._save_dialog_fn = save_dialog
         self.media_token = media_token
+        self.auto_avatars = bool(auto_avatars)
 
         self._lock = threading.RLock()
         self.client = None
@@ -130,6 +132,10 @@ class WebUIBackend:
         self._timer_next_run = 0.0
         self._timer_stop = threading.Event()
         self._timer_thread: threading.Thread | None = None
+        self._auto_avatar_lock = threading.Lock()
+        self._auto_avatar_stop = threading.Event()
+        self._auto_avatar_thread: threading.Thread | None = None
+        self._auto_avatar_failed: set[tuple[str, str]] = set()
         self._activity_by_uin: dict[str, tuple[int, str]] = {}
         self._restrict_rules: list[str] = list(DEFAULT_RESTRICT_RULES)
 
@@ -536,8 +542,10 @@ class WebUIBackend:
                     pass
         self.account = account
         self._cancel_timer()
+        self._stop_auto_avatars(wait=False)
         self._set_status(f"本地账号 {account} · " + ("已登录" if self._online() else "离线浏览"))
         self._emit("refresh", {"account": account})
+        self._schedule_auto_avatars()
         if restore and not self._online() and self.sessions.has(self.data, account):
             self.restore_session()
         return {"ok": True, "state": self._build_state()}
@@ -851,6 +859,7 @@ class WebUIBackend:
             return {"ok": False, "error": "无效的账号目录路径"}
 
         if target == self.account and self.db is not None:
+            self._stop_auto_avatars(wait=True)
             old_db = self.db
             self.db = None
             close_db = getattr(old_db, "close", None)
@@ -903,7 +912,12 @@ class WebUIBackend:
                 return f"好友名单已更新 · 共 {len(friends)} 位好友，{group_count} 个分组"
             return f"好友名单已更新 · 共 {len(friends)} 位好友"
 
-        return {"ok": self._start("正在更新好友名单", work)}
+        def done(summary):
+            if summary:
+                self._set_status(str(summary))
+            self._schedule_auto_avatars()
+
+        return {"ok": self._start("正在更新好友名单", work, done)}
 
     def _rows_by_uins(self, uins: list[str] | None) -> list[dict]:
         if not self.db:
@@ -1300,7 +1314,12 @@ class WebUIBackend:
                     break
             return f"归档完成 · 读取 {total} 条，新增 {new} 条；历史归档已保留"
 
-        return {"ok": self._start("正在归档个人中心动态", work)}
+        def done(summary):
+            if summary:
+                self._set_status(str(summary))
+            self._schedule_auto_avatars()
+
+        return {"ok": self._start("正在归档个人中心动态", work, done)}
 
     def toggle_timer(self, enabled: bool, minutes: int = 30, pages: int = 5, media: bool = True) -> dict:
         if not enabled:
@@ -1346,6 +1365,77 @@ class WebUIBackend:
     def _cancel_timer(self):
         self._timer_enabled = False
         self._timer_stop.set()
+
+    def _stop_auto_avatars(self, wait: bool = False):
+        with self._auto_avatar_lock:
+            self._auto_avatar_stop.set()
+            thread = self._auto_avatar_thread
+        if wait and thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.5)
+
+    def _schedule_auto_avatars(self, extra_uins: list[str] | None = None):
+        if not self.auto_avatars or self.closed or not self.account or self.db is None:
+            return
+        account = self.account
+        directory = self.data / account
+        raw_uins: list[str] = [account]
+        try:
+            raw_uins.extend(str(r["uin"]) for r in self.db.friends(""))
+        except Exception:
+            pass
+        if extra_uins:
+            raw_uins.extend(str(u) for u in extra_uins)
+        candidates = list(dict.fromkeys(u for u in raw_uins if u.isdigit()))
+        pending: list[str] = []
+        for uin in candidates:
+            if (account, uin) in self._auto_avatar_failed:
+                continue
+            existing = _local(directory / "avatars" / f"{uin}.png", directory)
+            if existing is None or _kind(existing) != "image":
+                pending.append(uin)
+        if not pending:
+            return
+
+        with self._auto_avatar_lock:
+            if self._auto_avatar_thread is not None and self._auto_avatar_thread.is_alive():
+                self._auto_avatar_stop.set()
+            stop_ev = threading.Event()
+            self._auto_avatar_stop = stop_ev
+
+            def run():
+                from qzonewatch.core.avatar_cache import cache_avatar
+                saved = 0
+                workers = min(4, len(pending))
+
+                def fetch_one(target_uin: str) -> tuple[str, bool]:
+                    if stop_ev.is_set() or self.closed or self.account != account:
+                        return target_uin, False
+                    try:
+                        return target_uin, bool(cache_avatar(target_uin, directory, stop_ev))
+                    except Exception:
+                        return target_uin, False
+
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [pool.submit(fetch_one, u) for u in pending]
+                    for fut in as_completed(futures):
+                        if stop_ev.is_set() or self.closed or self.account != account:
+                            break
+                        try:
+                            uin_done, ok = fut.result()
+                        except Exception:
+                            continue
+                        if ok:
+                            saved += 1
+                            if saved == 1 or saved % 6 == 0:
+                                self._emit("refresh", {"full": False})
+                        else:
+                            self._auto_avatar_failed.add((account, uin_done))
+                if saved > 0 and not self.closed and self.account == account:
+                    self._emit("refresh", {"full": False})
+
+            t = threading.Thread(target=run, daemon=True, name="qzone-auto-avatars")
+            self._auto_avatar_thread = t
+            t.start()
 
     def cache_avatars(self, uins: list[str] | None = None, force: bool = False) -> dict:
         if self.busy or not self.db or not self.account:
@@ -1509,6 +1599,7 @@ class WebUIBackend:
         self.closed = True
         self.stop.set()
         self._cancel_timer()
+        self._stop_auto_avatars(wait=True)
         if self.client is not None:
             close = getattr(self.client, "close", None)
             if callable(close):

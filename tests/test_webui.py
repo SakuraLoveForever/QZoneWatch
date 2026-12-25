@@ -559,6 +559,31 @@ class WebUIBackendTests(unittest.TestCase):
         self.assertIn("/local/avatar?", st_after["account_avatar_url"])
         self.assertTrue(all("/local/avatar?" in f["avatar_url"] for f in st_after["friends"]))
 
+    def test_auto_avatars_extracts_in_background_on_open_and_sync(self):
+        done_event = threading.Event()
+        fetched: list[str] = []
+
+        def fake_cache(uin, acc_dir, stop):
+            target = Path(acc_dir) / "avatars" / f"{uin}.png"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(_make_png_bytes())
+            fetched.append(uin)
+            if {"998877", "10001", "10002"}.issubset(fetched):
+                done_event.set()
+            return True
+
+        self.backend.auto_avatars = True
+        with patch("qzonewatch.core.avatar_cache.cache_avatar", side_effect=fake_cache):
+            self.assertTrue(self.backend.login_local()["ok"])
+            _wait_idle(self.backend)
+            self.assertTrue(self.backend.sync_friends()["ok"])
+            _wait_idle(self.backend)
+            self.assertTrue(done_event.wait(3.0), f"fetched={fetched}")
+
+        st = self.backend.get_state()
+        self.assertIn("/local/avatar?", st["account_avatar_url"])
+        self.assertTrue(all("/local/avatar?" in f["avatar_url"] for f in st["friends"]))
+
 
 if __name__ == "__main__":
     unittest.main()

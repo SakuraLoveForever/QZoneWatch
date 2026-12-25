@@ -184,7 +184,7 @@ def run(*, data: Path = DATA, debug: bool = False) -> None:
     _set_win32_app_id()
     server = LocalAssetServer(data_dir=data)
     base_url = server.start()
-    backend = WebUIBackend(data=data, media_token=server.token)
+    backend = WebUIBackend(data=data, media_token=server.token, auto_avatars=True)
 
     window_ref: dict[str, object] = {"win": None}
 
