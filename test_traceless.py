@@ -47,11 +47,19 @@ class TracelessTests(unittest.TestCase):
             "https://ptlogin2.qzone.qq.com/check_sig?x=1",
             "https://qzs.qq.com/qzone/v5/loginsucc.html?para=izone",
             f"https://user.qzone.qq.com/{OWN}/infocenter",
+            "https://localhost.ptlogin2.qq.com:4301/pt_get_uins?pt_local_tk=abc",
+            "https://localhost.ptlogin2.qq.com:4309/pt_get_st?clientuin=10001",
         )
         for url in allowed:
             self.assertTrue(is_traceless(url, own_uin=OWN), url)
         self.assertFalse(is_traceless(f"https://user.qzone.qq.com/{TARGET}/infocenter", own_uin=OWN))
         self.assertFalse(is_traceless(f"https://user.qzone.qq.com/{OWN}/infocenter"))
+        for url in ("https://localhost.ptlogin2.qq.com:4302/pt_get_uins",
+                    "https://localhost.ptlogin2.qq.com:4310/pt_get_st",
+                    "https://localhost.ptlogin2.qq.com:4301/pt_login",
+                    "http://localhost.ptlogin2.qq.com:4301/pt_get_uins",
+                    "https://127.0.0.1:4301/pt_get_uins"):
+            self.assertFalse(is_traceless(url), url)
 
     def test_homepages_detail_pages_album_and_unknown_paths_are_blocked(self):
         blocked = (

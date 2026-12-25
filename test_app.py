@@ -70,6 +70,7 @@ class FakeClient:
         self.friends = Mock(return_value={"12345": "测试好友"})
         self.feed = Mock(return_value=[])
         self.download = Mock()
+        self.local_login = Mock(return_value="998877")
 
     def login(self, show_qr, stop):
         return "998877"
@@ -650,6 +651,31 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.sessions.save.call_count, 1)
         self.assertIn("已清除", self.ui.status_var.get())
 
+    def test_local_qq_authorization_uses_existing_login_and_saves(self):
+        self.login()
+        self.client.local_login.reset_mock()
+        self.ui.login_local()
+        self.finish()
+        self.client.local_login.assert_called_once()
+        self.assertEqual(self.client.local_login.call_args.kwargs["preferred_uin"], "998877")
+        self.assertEqual(self.ui.account, "998877")
+        self.assertTrue(self.ui._online())
+        self.assertEqual(self.sessions.save.call_count, 2)
+        self.assertIn("本机 QQ 授权成功", self.ui.status_var.get())
+
+    def test_local_qq_authorization_unavailable_keeps_existing_login(self):
+        from local_auth import LocalLoginUnavailable
+        self.login()
+        self.client.local_login.side_effect = LocalLoginUnavailable("未检测到本机已登录的 QQ")
+        with patch("app.messagebox.showinfo") as info:
+            self.ui.login_local()
+            self.finish()
+        info.assert_called_once()
+        self.assertIn("未检测到本机", self.ui.status_var.get())
+        self.assertEqual(self.ui.account, "998877")
+        self.assertTrue(self.ui._online())
+        self.assertEqual(self.sessions.save.call_count, 1)
+
     def test_saved_login_restores_on_account_switch_and_logout_keeps_archive(self):
         self.sessions.has.return_value = True
         self.ui.open_account("998877")
@@ -858,7 +884,7 @@ class DesktopTests(unittest.TestCase):
         self.login()
         self.root.geometry("1000x680")
         self.root.update()
-        for button in (self.ui.login_button, self.ui.restore_button, self.ui.forget_button,
+        for button in (self.ui.login_button, self.ui.local_login_button, self.ui.restore_button, self.ui.forget_button,
                        self.ui.restrict_button, self.ui.cancel_button, self.ui.single_button):
             self.assertTrue(button.winfo_ismapped())
             self.assertGreater(button.winfo_height(), 20)

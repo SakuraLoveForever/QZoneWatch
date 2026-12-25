@@ -14,6 +14,7 @@ from typing import Callable
 
 from PIL import Image, ImageTk
 from timeline import Timeline
+from local_auth import LocalLoginUnavailable
 
 BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "QZoneWatch" / "data"
@@ -113,6 +114,8 @@ class App:
         ttk.Label(header, text="空间归档与访问记录", style="Sub.TLabel").pack(side="left", padx=18, pady=(9, 0))
         self.login_button = ttk.Button(header, text="扫码登录", style="Accent.TButton", command=self.login)
         self.login_button.pack(side="right")
+        self.local_login_button = ttk.Button(header, text="本机 QQ 授权", command=self.login_local)
+        self.local_login_button.pack(side="right", padx=(0, 6))
         self.account_box = ttk.Combobox(header, textvariable=self.account_var, width=17, state="readonly")
         self.account_box.pack(side="right", padx=10)
         self.account_box.bind("<<ComboboxSelected>>", lambda _: self.open_account(self.account_var.get()))
@@ -318,6 +321,7 @@ class App:
         for button in (self.single_button, self.batch_button):
             button.configure(state="disabled" if self.busy else "normal")
         self.login_button.configure(state="disabled" if self.busy else "normal")
+        self.local_login_button.configure(state="disabled" if self.busy else "normal")
         self.save_session_check.configure(state="disabled" if self.busy else "normal")
         self.restore_button.configure(state="normal" if not self.busy and self.account and self.sessions.has(self.data, self.account) else "disabled")
         self.forget_button.configure(state="normal" if not self.busy and self.account else "disabled")
@@ -420,6 +424,43 @@ class App:
             pass
         self._pump_id = self.root.after(10, self._pump)
 
+    def _persist_login(self, client, account, save_session, saved_state):
+        if save_session:
+            try:
+                self.sessions.save(client, self.data)
+            except Exception:
+                pass
+            else:
+                saved_state["saved"] = True
+        else:
+            try:
+                self.sessions.forget(self.data, str(account))
+            except Exception:
+                pass
+            else:
+                saved_state["cleared"] = True
+
+    @staticmethod
+    def _login_suffix(save_session, saved_state):
+        if save_session:
+            return " · 登录状态已加密保存" if saved_state["saved"] else " · 登录状态保存失败，退出后需重新扫码"
+        if saved_state["cleared"]:
+            return " · 本次未保存，已清除该账号旧登录状态"
+        return " · 本次未保存，旧登录状态清除失败，请稍后手动处理"
+
+    def _finish_login(self, client, account, previous_account, save_session, saved_state,
+                      success_label="登录成功", invalid_message="扫码未完成，请重试"):
+        if not str(account).isdigit():
+            self.status_var.set(invalid_message)
+            return
+        self._install_client(client, str(account))
+        self.open_account(str(account), restore=False)
+        if previous_account == self.account:
+            self.status_var.set(success_label + " · 已保留筛选和选择，请再次点击检测并确认")
+        else:
+            self.status_var.set(success_label + " · 请更新好友名单并重新选择检测对象")
+        self.status_var.set(self.status_var.get() + self._login_suffix(save_session, saved_state))
+
     def login(self):
         if self.busy:
             return
@@ -429,46 +470,46 @@ class App:
             from provider import Client
             self.client_factory = Client
         client = self.client_factory()
-
         save_session = bool(self.save_session_var.get())
         saved_state = {"saved": False, "cleared": False}
         def work(stop):
             account = client.login(lambda png: self.messages.put(("qr", png)), stop)
             if not stop.is_set():
-                if save_session:
-                    try:
-                        self.sessions.save(client, self.data)
-                    except Exception:
-                        pass
-                    else:
-                        saved_state["saved"] = True
-                else:
-                    try:
-                        self.sessions.forget(self.data, str(account))
-                    except Exception:
-                        pass
-                    else:
-                        saved_state["cleared"] = True
+                self._persist_login(client, account, save_session, saved_state)
             return account
-
         def done(account):
-            if not str(account).isdigit():
-                self.status_var.set("扫码未完成，请重试")
-                return
-            self._install_client(client, str(account))
-            self.open_account(str(account), restore=False)
-            if previous_account == self.account:
-                self.status_var.set("登录成功 · 已保留筛选和选择，请再次点击检测并确认")
-            else:
-                self.status_var.set("登录成功 · 请更新好友名单并重新选择检测对象")
-            if save_session:
-                self.status_var.set(self.status_var.get() + (" · 登录状态已加密保存" if saved_state["saved"] else " · 登录状态保存失败，退出后需重新扫码"))
-            elif saved_state["cleared"]:
-                self.status_var.set(self.status_var.get() + " · 本次未保存，已清除该账号旧登录状态")
-            else:
-                self.status_var.set(self.status_var.get() + " · 本次未保存，旧登录状态清除失败，请稍后手动处理")
-
+            self._finish_login(client, account, previous_account, save_session, saved_state)
         self._start("等待扫码登录…", work, done, task_account="")
+
+    def login_local(self):
+        """Use the PC QQNT login that is already active on this computer."""
+        if self.busy:
+            return
+        self.reciprocal_var.set(False)
+        previous_account = self.account
+        if self.client_factory is None:
+            from provider import Client
+            self.client_factory = Client
+        client = self.client_factory()
+        save_session = bool(self.save_session_var.get())
+        saved_state = {"saved": False, "cleared": False}
+        preferred = previous_account
+        def work(stop):
+            try:
+                account = client.local_login(stop, preferred_uin=preferred)
+            except LocalLoginUnavailable as exc:
+                return {"error": str(exc)}
+            if not stop.is_set():
+                self._persist_login(client, account, save_session, saved_state)
+            return {"account": account}
+        def done(result):
+            if "error" in result:
+                self.status_var.set(result["error"])
+                messagebox.showinfo("本机 QQ 授权", result["error"], parent=self.root)
+                return
+            self._finish_login(client, result["account"], previous_account, save_session, saved_state,
+                               success_label="本机 QQ 授权成功", invalid_message="本机 QQ 授权未完成，请重试")
+        self._start("正在读取本机 QQ 登录状态…", work, done, task_account="")
 
     def _restore_last(self):
         self._startup_id = None

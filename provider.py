@@ -497,6 +497,76 @@ class Client:
                 return self.uin
         raise ProviderError("二维码多次过期，请重新发起登录")
 
+    def local_login(self, stop: threading.Event, preferred_uin: str = "") -> str:
+        """Authorize from an already logged-in PC QQNT via loopback quick login.
+
+        The protocol follows NatoliumP/iss-qzone-bot's local QQNT flow. Local
+        endpoints are dialed at 127.0.0.1 only; the resulting cookies then go
+        through the same guarded Client session used by QR login.
+        """
+        from local_auth import (
+            LocalLoginUnavailable, LocalQQTransport, XLOGIN_PARAMS, XLOGIN_URL,
+            exchange_clientkey, select_account,
+        )
+        def check_cancelled():
+            if stop.is_set():
+                raise Cancelled("本机 QQ 授权已取消")
+        check_cancelled()
+        self.uin = ""
+        self.qzonetoken = ""
+        self.session.cookies.clear()
+        self._cursor = {0: ("0", "")}
+        check_cancelled()
+        response = self._get(XLOGIN_URL, params=XLOGIN_PARAMS)
+        try:
+            if response.status_code != 200 or len(response.content) > 1024 * 1024:
+                raise LocalLoginUnavailable("本机 QQ 授权准备失败，请重试或使用扫码登录")
+            token = self.session.cookies.get("pt_local_token") or response.cookies.get("pt_local_token")
+            initial_cookies = {cookie.name: cookie.value for cookie in self.session.cookies if cookie.value}
+        finally:
+            response.close()
+        if not token:
+            raise LocalLoginUnavailable("本机 QQ 授权准备失败，请重试或使用扫码登录")
+        check_cancelled()
+        transport = LocalQQTransport()
+        try:
+            port, accounts = transport.discover(token)
+            if stop.is_set():
+                raise Cancelled("本机 QQ 授权已取消")
+            account = select_account(accounts, preferred_uin)
+            uin = account["uin"]
+            clientkey, keyindex = transport.fetch_clientkey(port, token, uin)
+        finally:
+            transport.close()
+        check_cancelled()
+        exchange_clientkey(self, uin=uin, clientkey=clientkey, keyindex=keyindex,
+                           token=token, initial_cookies=initial_cookies)
+        check_cancelled()
+        self.uin = uin
+        self._cursor = {0: ("0", "")}
+        response = self._get(f"https://user.qzone.qq.com/{uin}/infocenter")
+        try:
+            location = response.headers.get("Location", "").lower()
+            if response.status_code in (401, 302, 303, 307, 308) and (response.status_code == 401 or "login" in location):
+                raise LocalLoginUnavailable("本机 QQ 已登录，但本人空间授权验证失败，请重试或使用扫码登录")
+            if response.status_code != 200 or len(response.content) > 12 * 1024 * 1024:
+                raise ProviderError("本人空间暂时无法读取，请稍后重试")
+            response.encoding = "utf-8"
+            markup = response.text
+            identity = re.search(r'\bg_iLoginUin\s*=\s*[\"\']?([0-9]+)', markup)
+            if identity and identity.group(1).lstrip("0") != uin:
+                raise SessionExpired("本机 QQ 授权账号不一致，请重试")
+            match = re.search(r'g_qzonetoken\s*=\s*\(function\(\)\s*\{\s*try\s*\{\s*return\s*[\"\']([^\"\']+)', markup)
+            if not match:
+                match = re.search(r'g_qzonetoken\s*=\s*[\"\']([^\"\']+)[\"\']', markup)
+            self.qzonetoken = match.group(1) if match else ""
+        finally:
+            response.close()
+        check_cancelled()
+        if not self.session.cookies.get("p_skey"):
+            raise LocalLoginUnavailable("本机 QQ 授权未获得空间登录态，请重试或使用扫码登录")
+        return uin
+
     def friends(self) -> dict[str, str]:
         result = self._query("r.qzone.qq.com/cgi-bin/tfriend/friend_ship_manager.cgi", {"uin": self.uin, "do": "1", "fupdate": "1", "clean": "1", "format": "jsonp", "callback": "shine_Callback"})
         if _api_status(result) != "开放":

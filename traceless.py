@@ -34,6 +34,11 @@ LOGIN_PATHS = frozenset({
     ("ssl.ptlogin2.qq.com", "/ptqrlogin"),
     ("qzs.qq.com", "/qzone/v5/loginsucc.html"),
 })
+# Local QQNT quick-login service. Only these two read-only paths are allowed
+# on loopback ports; the session is also forced to dial 127.0.0.1 directly.
+LOCAL_LOGIN_HOST = "localhost.ptlogin2.qq.com"
+LOCAL_LOGIN_PORTS = frozenset({4301, 4303, 4305, 4307, 4309})
+LOCAL_LOGIN_PATHS = frozenset({"/pt_get_uins", "/pt_get_st"})
 
 
 def _own_center_paths(own_uin: str) -> frozenset[str]:
@@ -55,7 +60,7 @@ def traceless_reason(url: str, *, own_uin: str = "", media: bool = False) -> str
     except (TypeError, ValueError):
         return "地址格式无效"
     host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or parsed.username or parsed.password or port not in (None, 443):
+    if parsed.scheme != "https" or parsed.username or parsed.password:
         return "只允许标准 HTTPS 地址"
     if not host:
         return "缺少主机名"
@@ -65,6 +70,11 @@ def traceless_reason(url: str, *, own_uin: str = "", media: bool = False) -> str
     path = unquote(raw_path)
     if not path.startswith("/") or ".." in path.split("/") or "//" in path:
         return "地址路径无效"
+    if (host == LOCAL_LOGIN_HOST and port in LOCAL_LOGIN_PORTS
+            and path in LOCAL_LOGIN_PATHS):
+        return ""
+    if port not in (None, 443):
+        return "只允许标准 HTTPS 地址"
     if host in API_HOSTS and path in API_PATHS:
         return ""
     if (host, path) in LOGIN_PATHS:

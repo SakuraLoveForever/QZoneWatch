@@ -1,12 +1,12 @@
 # QZoneWatch
 
-在 Windows 上查看好友空间的可访问状态，归档指定好友的说说和个人中心动态，并对比每次检测结果。首次运行时离线，保存过登录状态后启动时会尝试验证本人账号。程序不需要 QQ 密码，没有后台服务。
+在 Windows 上查看好友空间的可访问状态，归档指定好友的说说和个人中心动态，并对比每次检测结果。如果这台 PC 的 QQ 已登录，可以直接点「本机 QQ 授权」免扫码进入；否则使用「扫码登录」。首次运行时离线，保存过登录状态后启动时会尝试验证本人账号。程序不需要 QQ 密码，没有后台服务。
 
 ## 无痕请求边界
 
 程序把「只调用数据接口、不打开对方空间页面」做成请求层的硬约束，而不只是使用提示：
 
-- 所有出站请求经过 `traceless.py` 的主机 + 路径白名单，并由 `TracelessAdapter` 在 `requests` 适配器层再次校验。除 QQ 空间数据接口、登录流程和本人 `infocenter` 外，对方主页 `user.qzone.qq.com/{QQ}`、说说详情页、相册页、相册列表接口 `fcg_list_album_v3` 以及未知地址都会在发出前触发 `TracelessViolation`。
+- 所有出站请求经过 `traceless.py` 的主机 + 路径白名单，并由 `TracelessAdapter` 在 `requests` 适配器层再次校验。除 QQ 空间数据接口、登录流程（含本机回环 `/pt_get_uins`、`/pt_get_st`）和本人 `infocenter` 外，对方主页 `user.qzone.qq.com/{QQ}`、说说详情页、相册页、相册列表接口 `fcg_list_album_v3` 以及未知地址都会在发出前触发 `TracelessViolation`。
 - 请求不自动跟随重定向；媒体下载逐跳检查域名和页面白名单。权限检测仅使用个人信息、说说列表、留言板三项；相册不参与检测，因为早期逐项测试中相册列表接口产生过访客记录，已明确排除。
 - 这套做法参考 [qq-fetch](https://github.com/Mioyui/qq-fetch) 的 URL 白名单和 `TracelessViolationError`，并延续 [qq-zone](https://github.com/qinjintian/qq-zone) 的批量查询、[qzone-watch](https://github.com/zhaofan128/qzone-watch) 的逐项探测思路；不引入其相册探测和对方主页 Referer。
 
@@ -25,7 +25,7 @@
 
 ## 使用
 
-1. 双击打包版 QZoneWatch.exe，或安装依赖后双击源码目录的「启动.cmd」。首次扫码后选择「更新好友名单」。如果之前用过旧版，新版需要重新扫码一次才能保存登录状态。
+1. 双击打包版 QZoneWatch.exe，或安装依赖后双击源码目录的「启动.cmd」。PC QQ 已登录时点「本机 QQ 授权」免扫码登录，否则点「扫码登录」。登录后选择「更新好友名单」。如果之前用过旧版，新版需要重新登录一次才能保存登录状态。
 2. 在「好友与权限」选中一位或多位好友，点「检测选中好友」。可直接重复检测。要复查当前筛选结果中的所有人，点「检测当前列表」。已检测的人也会重新请求，不会跳过。Esc 请求停止，已经发出的请求无法撤回。
 3. 「变化历史」记录发现变化的时间。未知结果不覆盖上次可比较的权限。好友从返回名单消失也可能是接口漏报，不能据此断言对方删除了你。
 4. 「动态归档」读取个人中心可见的最近若干页。可选择保存媒体、启用程序运行期间的定时归档。两次归档之间如果新增内容超过页数范围，可能漏掉较早动态。关闭程序后不会继续运行。
@@ -36,6 +36,15 @@
 默认勾选「加密保存登录状态」。扫码成功后，程序使用 [Windows DPAPI](https://learn.microsoft.com/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 在当前 Windows 用户下加密保存 QQ 空间所需的 Cookie。不同 QQ 号分开存放。重启时会尝试恢复最近保存的账号，切换到已保存的账号时也会验证。验证时只读取本人的好友名单接口和个人中心，不自动更新本地名单、不访问好友空间，也不改权限。取消勾选后重新扫码，该账号本次不保存，并清除之前保存的登录状态。
 
 网络异常时可以重试「恢复已保存登录」。如果腾讯使会话失效，请重新扫码。点「退出并忘记登录」清除当前账号在本机的登录凭据，保留已有归档。它不会注销手机 QQ。请勿把登录文件放入仓库或发给他人，同一 Windows 用户下的其他程序仍有可能读取它们。
+
+### 本机 QQ 授权（免扫码）
+
+如果这台 Windows 上的 PC QQ（NTQQ）已经登录，在主界面点「本机 QQ 授权」即可复用 QQNT 的本地网页一键登录，无需打开二维码。流程参考 [NatoliumP/iss-qzone-bot](https://github.com/NatoliumP/iss-qzone-bot)：通过本机回环端口 4301、4303、4305、4307、4309 读取登录账号和一次性 `clientkey`，再经腾讯 `jump` / `check_sig` 换取 QQ 空间 Cookie。
+
+- 本地请求强制拨号 `127.0.0.1`、绕过系统代理，仅访问 `/pt_get_uins` 和 `/pt_get_st` 两个只读端点；不读取或解密 QQ 本地数据库文件。
+- 远程登录跳转仍经过同一无痕白名单；授权成功后与扫码登录共用会话保存和 `qzone` 请求保护，不会自动更新好友名单或检测好友。
+- 发现多个本机 QQ 账号时，优先当前正在查看的本地账号，否则使用第一个；未检测到本机在线 QQ 时会提示并保留原有登录状态，可继续扫码登录。
+- 这是对当前 Windows 用户已登录 QQ 的复用；更换 Windows 用户或 QQ 离线时需先登录 PC QQ。
 
 ### 浏览好友时间线
 
@@ -100,6 +109,6 @@ python app.py
 
 ## 实现与边界
 
-这是独立实现的非官方客户端，网页接口可能变更。协议参考 [qq-zone](https://github.com/qinjintian/qq-zone)、[空间名单读写](https://github.com/DevvveQ/WeqBot/blob/d9f3df3958d65bf703ea888def10cd60b33e35a2/packages/protocol/src/web/qzone_friend_permissions.ts) 与[社区文章](https://developer.cloud.tencent.com/article/1908739)。[腾讯用户规则中心](https://rule.tencent.com/rule/3fd52bde-6555-453b-9ab8-c5f1f3d22c62)说明了好友动态相关设置。程序通过请求白名单拦截目标空间页面请求；接口或服务端策略变化时，请按「无痕自检」复核。
+这是独立实现的非官方客户端，网页接口可能变更。协议参考 [qq-zone](https://github.com/qinjintian/qq-zone)、[qq-fetch](https://github.com/Mioyui/qq-fetch)、[iss-qzone-bot](https://github.com/NatoliumP/iss-qzone-bot)（本机 QQNT 快捷登录流程）、[空间名单读写](https://github.com/DevvveQ/WeqBot/blob/d9f3df3958d65bf703ea888def10cd60b33e35a2/packages/protocol/src/web/qzone_friend_permissions.ts) 与[社区文章](https://developer.cloud.tencent.com/article/1908739)。[腾讯用户规则中心](https://rule.tencent.com/rule/3fd52bde-6555-453b-9ab8-c5f1f3d22c62)说明了好友动态相关设置。程序通过请求白名单拦截目标空间页面请求；接口或服务端策略变化时，请按「无痕自检」复核。
 
 界面采用浅色背景、蓝色主按钮、分区列表和文字状态。使用系统中文字体，支持键盘焦点及快捷键，不依赖动画或颜色传达权限。
