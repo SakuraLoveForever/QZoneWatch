@@ -1,114 +1,223 @@
-# QZoneWatch
+<div align="center">
 
-在 Windows 上查看好友空间的可访问状态，归档指定好友的说说和个人中心动态，并对比每次检测结果。如果这台 PC 的 QQ 已登录，可以直接点「本机 QQ 授权」免扫码进入；否则使用「扫码登录」。首次运行时离线，保存过登录状态后启动时会尝试验证本人账号。程序不需要 QQ 密码，没有后台服务。
+<img src="ui/icon.svg" alt="QZoneWatch · 暗夜哨兵" width="112" height="112" />
 
-## 无痕请求边界
+# QZoneWatch · 暗夜哨兵
 
-程序把「只调用数据接口、不打开对方空间页面」做成请求层的硬约束，而不只是使用提示：
+**Obsidian Telemetry · Windows 端 QQ 空间无痕权限监测与离线动态归档工作台**
 
-- 所有出站请求经过 `traceless.py` 的主机 + 路径白名单，并由 `TracelessAdapter` 在 `requests` 适配器层再次校验。除 QQ 空间数据接口、登录流程（含本机回环 `/pt_get_uins`、`/pt_get_st`）和本人 `infocenter` 外，对方主页 `user.qzone.qq.com/{QQ}`、说说详情页、相册页、相册列表接口 `fcg_list_album_v3` 以及未知地址都会在发出前触发 `TracelessViolation`。
-- 请求不自动跟随重定向；媒体下载逐跳检查域名和页面白名单。权限检测仅使用个人信息、说说列表、留言板三项；相册不参与检测，因为早期逐项测试中相册列表接口产生过访客记录，已明确排除。
-- 这套做法参考 [qq-fetch](https://github.com/Mioyui/qq-fetch) 的 URL 白名单和 `TracelessViolationError`，并延续 [qq-zone](https://github.com/qinjintian/qq-zone) 的批量查询、[qzone-watch](https://github.com/zhaofan128/qzone-watch) 的逐项探测思路；不引入其相册探测和对方主页 Referer。
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0b1223?style=for-the-badge&logo=windows11&logoColor=38bdf8)](https://github.com/SakuraLoveForever/QZoneWatch)
+[![Python](https://img.shields.io/badge/Python-3.14+-0b1223?style=for-the-badge&logo=python&logoColor=528bff)](https://www.python.org/)
+[![UI](https://img.shields.io/badge/UI-Edge%20WebView2%20%C2%B7%20Obsidian-0b1223?style=for-the-badge&logo=microsoftedge&logoColor=34d399)](#界面预览)
+[![Security](https://img.shields.io/badge/Security-Traceless%20Allowlist%20%C2%B7%20DPAPI-0b1223?style=for-the-badge&logo=shield&logoColor=34d399)](#无痕护盾与安全架构)
+[![Tests](https://img.shields.io/badge/Tests-177%20Passed-0b1223?style=for-the-badge&logo=checkmarx&logoColor=34d399)](#本地开发与打包)
 
-请求边界约束的是本机发出的请求，腾讯服务端策略和接口仍可能变化；只想离线查看历史时，无需扫码。
+<p>
+  <a href="#核心特性">核心特性</a> •
+  <a href="#界面预览">界面预览</a> •
+  <a href="#无痕护盾与安全架构">无痕架构</a> •
+  <a href="#快速上手">快速上手</a> •
+  <a href="#项目结构">项目结构</a> •
+  <a href="#隐私边界与自检">隐私边界</a>
+</p>
 
-### 无痕自检
+</div>
 
-建议先用两个自己控制的测试账号复核。先在 B 查看空间访客和动态浏览名单，记下时间和账号 A 是否已经出现；用 A 登录本工具，仅选 B 做单人检测（暂不勾选保存媒体），再用 B 刷新记录并延迟复查。另选时间单独试一次说说抓取，以区分来源。已有访客可能被合并，单次没看到新增记录不代表以后每种场景都不会出现；若发现异常，先停止在线操作。
+---
 
-### 已验证的边界
+**QZoneWatch** 是一款运行在 Windows 上的本地桌面工具，用于监测好友 QQ 空间三项核心权限（**主页 / 说说 / 留言板**）的可访问状态、记录历次权限变动，并将可见动态与配图归档到本地 SQLite 进行完全离线浏览。
 
-- 权限检测只调用白名单内的数据接口，不请求对方主页、说说详情页、相册页或相册列表。
-- 逐项测试中，相册列表接口产生了访客记录，因此已从检测流程移除；其余三项本次未观察到新增访客记录。
-- 任何非白名单地址、指向对方页面的媒体跳转都会被拦截并让当前任务失败，不会被当成「未知」。
-- 腾讯可以在服务器端记录请求，接口行为也可能变化；本工具不承诺服务端零日志。
+程序采用 **Obsidian Telemetry（暗夜哨兵）** 暗色工业风界面（基于 Edge WebView2 + Win11 原生暗色标题栏），内置**强制白名单无痕请求护盾**、**本机 QQNT 免扫码授权**、**DPAPI 本地加密会话**与**可控并发探测**，不依赖任何第三方云服务，不索取 QQ 密码，所有个人数据严格保存在本机隔离目录中。
 
-## 使用
+---
 
-1. 双击打包版 QZoneWatch.exe，或安装依赖后双击源码目录的「启动.cmd」。PC QQ 已登录时点「本机 QQ 授权」免扫码登录，否则点「扫码登录」。登录后选择「更新好友名单」。如果之前用过旧版，新版需要重新登录一次才能保存登录状态。
-2. 在「好友与权限」选中一位或多位好友，点「检测选中好友」。可直接重复检测。要复查当前筛选结果中的所有人，点「检测当前列表」。已检测的人也会重新请求，不会跳过。Esc 请求停止，已经发出的请求无法撤回。
-3. 「变化历史」记录发现变化的时间。未知结果不覆盖上次可比较的权限。好友从返回名单消失也可能是接口漏报，不能据此断言对方删除了你。
-4. 「动态归档」读取个人中心可见的最近若干页。可选择保存媒体、启用程序运行期间的定时归档。两次归档之间如果新增内容超过页数范围，可能漏掉较早动态。关闭程序后不会继续运行。
-5. Ctrl+F 搜索。可将当前列表导出为 Excel 可打开的 CSV。导出文件可能包含私人内容或临时媒体链接，请妥善保管。
+## 核心特性
 
-### 保存登录状态
+| 模块 | 能力亮点 |
+| :--- | :--- |
+| **🛡️ 无痕白名单护盾** | 底层请求校验器只放行固定白名单数据接口；目标主页 HTML、动态详情页、相册页及非白名单 `Referer` 在发出前直接拦截并抛出 `TracelessViolation`。 |
+| **⚡ 双通道免密登录** | 支持读取本机已登录 QQNT 客户端一键免扫码授权，同时保留标准扫码登录；登录态使用 Windows **DPAPI** 按本机当前用户加密保存。 |
+| **🛰️ 好友与权限矩阵** | 实时检测 `主页 / 说说 / 留言板` 三项权限，支持稳健 / 平衡 / 较快三档并发与安全发包间隔，遇风控自动熔断，不污染已有历史状态。 |
+| **⚖️ 可控对等反制** | 自动汇总「存在明确拒绝」好友，支持自定义触发规则（如 `主页+说说` 或三项全拒），提供人工确认弹窗下的单人/批量一键对等限制。 |
+| **🗂️ 离线动态归档馆** | 抓取个人中心动态与指定好友历史说说（支持暂停/跳过/定时归档），将文本、配图、点赞与嵌套评论落盘至本地 SQLite，离线浏览零外网请求。 |
+| **📈 变化审计与导出** | 自动对比相邻检测结果，按时间倒序记录每一次权限收紧或恢复；支持将好友权限、动态与变化记录一键导出为 Excel 兼容的 UTF-8 CSV。 |
 
-默认勾选「加密保存登录状态」。扫码成功后，程序使用 [Windows DPAPI](https://learn.microsoft.com/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 在当前 Windows 用户下加密保存 QQ 空间所需的 Cookie。不同 QQ 号分开存放。重启时会尝试恢复最近保存的账号，切换到已保存的账号时也会验证。验证时只读取本人的好友名单接口和个人中心，不自动更新本地名单、不访问好友空间，也不改权限。取消勾选后重新扫码，该账号本次不保存，并清除之前保存的登录状态。
+---
 
-网络异常时可以重试「恢复已保存登录」。如果腾讯使会话失效，请重新扫码。点「退出并忘记登录」清除当前账号在本机的登录凭据，保留已有归档。它不会注销手机 QQ。请勿把登录文件放入仓库或发给他人，同一 Windows 用户下的其他程序仍有可能读取它们。
+## 界面预览
 
-### 本机 QQ 授权（免扫码）
+> [!NOTE]
+> 以下全部截图均使用虚构示例账号（`88001234`）与本地合成演示数据生成，不含任何真实个人资料。
 
-如果这台 Windows 上的 PC QQ（NTQQ）已经登录，在主界面点「本机 QQ 授权」即可复用 QQNT 的本地网页一键登录，无需打开二维码。流程参考 [NatoliumP/iss-qzone-bot](https://github.com/NatoliumP/iss-qzone-bot)：通过本机回环端口 4301、4303、4305、4307、4309 读取登录账号和一次性 `clientkey`，再经腾讯 `jump` / `check_sig` 换取 QQ 空间 Cookie。
+### 1. 好友与权限矩阵 + 深度检查器
+顶部 6 联交互式 KPI 遥测卡片可一键切换视角；左侧列表实时展示三项权限状态与并发控速挡位，点击任意好友在右侧滑出完整权限矩阵、归档统计与快捷操作。
 
-- 本地请求强制拨号 `127.0.0.1`、绕过系统代理，仅访问 `/pt_get_uins` 和 `/pt_get_st` 两个只读端点；不读取或解密 QQ 本地数据库文件。
-- 远程登录跳转仍经过同一无痕白名单；授权成功后与扫码登录共用会话保存和 `qzone` 请求保护，不会自动更新好友名单或检测好友。
-- 发现多个本机 QQ 账号时，优先当前正在查看的本地账号，否则使用第一个；未检测到本机在线 QQ 时会提示并保留原有登录状态，可继续扫码登录。
-- 这是对当前 Windows 用户已登录 QQ 的复用；更换 Windows 用户或 QQ 离线时需先登录 PC QQ。
+<div align="center">
+  <img src="docs/previews/friends-matrix.png" alt="好友与权限矩阵预览" width="100%" />
+</div>
 
-### 浏览好友时间线
+### 2. 暗夜哨兵开机动画（Obsidian Sentinel Boot）
+应用启动时呈现零白屏纯本地 GPU 动效：盾牌激光描边、双层反向旋转轨道环、360° 雷达扫频与哨兵虹膜锁定，与后端初始化进度实时同步（支持点击任意处或按 `Esc` 跳过，也可点击侧边栏左上角图标随时重播）。
 
-在顶部选择本地账号，打开「动态归档」。默认按发布时间从新到旧显示卡片。浏览已有归档无需扫码，也不会自动请求好友主页、相册或媒体链接。
+<div align="center">
+  <img src="docs/previews/boot-splash.png" alt="暗夜哨兵开机动画预览" width="100%" />
+</div>
 
-- 看某个人的动态时，可以在「好友与权限」双击该好友，也可以在时间线点作者昵称。切回全部好友即可继续浏览。
-- 卡片显示已保存的正文、点赞和评论。长文可以展开。接口只提供摘要时，展开也无法恢复未归档的部分。
-- 点击缩略图查看大图，用左右方向键切换图片，按 Esc 关闭。视频通过本机播放器打开。没有保存的媒体不会自动下载。
-- 头像默认用昵称首字代替。手动缓存头像时，程序会把当前范围的作者 QQ 号发给腾讯头像服务，不携带 QQ 空间登录凭据。头像保存在对应账号的 `avatars` 文件夹内。
-- 切换到「列表」可继续逐条查看详情和打开本地媒体目录。导出范围由当前筛选条件决定。
+### 3. 核心业务模块总览
 
-### 再次检测
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>⚖️ 明确拒绝筛选 &amp; 一键对等反制</strong><br/>
+      <sub>自动筛出命中自定义规则的好友，突出展示批量与单人反制入口，执行前必须经二次确认。</sub>
+      <br/><br/>
+      <img src="docs/previews/reciprocal-guard.png" alt="明确拒绝与对等反制预览" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>🗂️ 动态归档馆（离线时间线 &amp; 暗房灯箱）</strong><br/>
+      <sub>按时间倒序卡片流展示已归档动态、本地配图网格、点赞名单与嵌套评论回复，支持按作者筛选。</sub>
+      <br/><br/>
+      <img src="docs/previews/posts-timeline.png" alt="动态归档馆预览" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <strong>📈 权限与状态变化历史</strong><br/>
+      <sub>按观察时间倒序记录每一次「开放 → 拒绝」或权限恢复事件，未知结果绝不覆盖上次可比较状态，方便长期追踪变化轨迹。</sub>
+      <br/><br/>
+      <img src="docs/previews/events-history.png" alt="变化历史预览" width="100%" />
+    </td>
+  </tr>
+</table>
 
-批量检测时，每查完一位好友就会更新这位好友的权限、检测时间和统计。不必停止任务才能看到结果。任务结束后会按 QQ 号保留仍在列表里的选中项。若按状态筛选，检测后不再符合条件的好友会从视图中消失，清空筛选即可重新找到。离线时点击检测会引导扫码，登录后需再次点击检测并确认。切换账号会清除之前的选中项。每次检测都会更新检测时间，权限没有改变时不会新增变化记录。
+---
 
-### 按好友抓取说说
+## 无痕护盾与安全架构
 
-在「好友与权限」中选中一位好友，或按住 Ctrl / Shift 多选，再点「抓取选中好友说说」。要按顺序处理筛选后的所有人，点「抓取当前列表说说」。开始前请核对人数。任务仅查询当前账号可见的说说，只请求说说列表数据接口；不打开好友主页、说说详情页或相册页，不请求相册列表，也不会触发自动对等限制。下载媒体逐跳走白名单 CDN，并拦截指向空间页面的地址。
+```mermaid
+flowchart LR
+    subgraph LocalDesktop["本地桌面层 (Windows 10/11)"]
+        UI["Edge WebView2 UI<br/>Strict CSP · 零外链资源"]
+        SRV["LocalAssetServer<br/>127.0.0.1 随机端口 + 启动令牌"]
+        BE["WebUIBackend<br/>并发控速 · 任务状态机"]
+    end
 
-| 抓取范围 | 何时换到下一人 |
-| --- | --- |
-| 全部（默认） | 从最新一条开始，直到读完当前账号可见的历史 |
-| 最近 N 条 | 这一位已抓够 N 条，或已读完可见历史 |
-| 增量 | 遇到该好友上次成功抓取时最新的非置顶说说。没有记录或找不到该条时会继续向前翻页 |
+    subgraph Guard["强制安全边界"]
+        WL{"Traceless Allowlist<br/>主机 / 路径 / Referer 校验"}
+        BLOCK["直接拦截并中止<br/>目标主页 / 详情页 / 相册页"]
+    end
 
-任务中可以暂停、继续或保存当前页后跳到下一人。选了保存媒体时，先写入当前页的说说，再下载媒体。跳过时剩余媒体不会继续下载。暂停时跳过当前好友，需要点「继续」才会读取下一人；继续前重复点击不会跳过更多尚未读取的好友。已经发出的请求无法撤回。停止时保留已写入的数据。本功能只请求说说列表，部分长文可能只有摘要，评论、点赞及可下载媒体也可能不完整。遇到封存或权限限制时会保留已保存的条目，不会尝试绕过。抓取完成后，在「动态归档」中查看结果，也可以双击好友查看其归档。个人中心的定时任务仍按信息流页数工作，不会定时遍历好友。
+    subgraph Storage["本机隔离存储 (%LOCALAPPDATA%)"]
+        DB["account/archive.sqlite3<br/>media/ · avatars/"]
+        DPAPI["data/.sessions/*.dpapi<br/>Windows DPAPI 加密会话"]
+    end
 
-如果勾选了保存媒体，部分文件下载失败时会保留正文，且不会更新这位好友的增量起点。下次勾选保存媒体并执行增量补抓时，可重试仍可见的失败项。要为以前只保存了正文的旧说说补下载媒体，请选「全部可见说说」。
-
-### 打开导出目录
-
-点击「打开导出目录」可在资源管理器中打开当前账号最近一次成功导出 CSV 的文件夹。各账号分别记忆，重启后仍生效。首次使用或上次的文件夹已不存在时，会打开该账号的本地归档目录。抓取结果会写入本地数据库，如需 CSV，请点「导出当前列表」。
-
-### 单独执行对等限制
-
-权限检测只读。检测结束或停止后，可直接使用已保存的结果，不必重新访问好友空间。
-
-**先检查自己的空间访问范围。** 根据[腾讯空间限制名单设置脚本](https://qzs.qq.com/qzone/v6/setting/permit/scripts/limitlist.js)，空间为「所有人可见」时，名单中的人仍可浏览，只是不能评论和回复。此时工具会停止写入。访问范围读取失败也不会写入。程序不会替你改变所有好友的整体访问范围。
-
-1. 在「好友与权限」选择要处理的好友。未选中任何人时，候选范围是当前筛选出的列表。
-2. 点击「不让对方看我的空间」。程序仅列出主页、说说和留言板三项都明确拒绝的好友。未知、空列表、未检测和部分拒绝不会入选。检测结果可能已过时，可先重查。
-3. 核对当前账号、人数和具体名单。确认后才会逐一尝试把对方加入本人 QQ 空间的禁止访问名单。已在名单中的人不会重复提交。可以停止后续操作，已发出的请求无法撤回。
-4. 在「变化历史」查看结果。提交后会回读限制名单和本人空间的访问范围。无法确认时请在 QQ 空间权限设置中核实。若要撤销，请从禁止访问名单移除对应账号。
-
-此功能只操作空间的单向访问名单，不调用 QQ 好友「仅聊天」设置，不修改「不看对方的空间」，不删除好友，也不会自动解除限制。名单回读不能替代对方账号上的实际访问验证。三项拒绝也可能由统一隐私设置引起，无法判断对方是否单独针对你。
-
-## 保存范围
-
-归档数据在 `%LOCALAPPDATA%\QZoneWatch\data\账号\`，包括 SQLite 和已下载的媒体，按账号分开，未加密。关闭程序后可以只备份对应的数字账号目录。加密的登录文件单独存放在 `data\.sessions` 下，无需备份。动态按发布者和动态 ID 去重，重复抓取会更新同一条记录。后续未出现在信息流中的旧动态仍保留。无法恢复从未抓到的删除内容，也不会将信息流缺失直接标成删除。评论、点赞、视频和配图以接口返回及可下载的内容为限。这里的统计只反映已获取的数据。旧版本已保存的相册状态和相册变化历史会保留，但相册状态不参与当前综合判断、统计、好友权限导出或对等限制。
-
-## 本地开发
-
-使用自带 Tcl/Tk 的 Windows Python 3.14。在项目目录运行以下 PowerShell 命令。
-
-```powershell
-python -m pip install -r requirements.txt
-python -m unittest discover -v
-python app.py
+    UI <-->|"pywebview JS API"| BE
+    UI -->|"本地头像 / 媒体 (Token 校验)"| SRV
+    SRV --> DB
+    BE --> DB
+    BE --> DPAPI
+    BE --> WL
+    WL -->|"仅放行白名单数据接口"| API["QZone Data Endpoints"]
+    WL -.->|"非白名单请求"| BLOCK
 ```
 
-本地构建使用 PyInstaller 6.20.0，运行 `python -m pip install pyinstaller==6.20.0` 后执行 `.\build.ps1`。构建产物不纳入 Git。发布前应检查依赖许可和实际提交的文件，不要附带账号库、二维码、Cookie 或私人导出。
+- **本地静态服务隔离**：仅绑定 `127.0.0.1` 随机端口，强制下发严格 `Content-Security-Policy`（禁止加载外部脚本、字体、媒体与远程图片），所有本地媒体读取必须携带本次启动生成的随机令牌并通过 `Path.resolve().is_relative_to()` 路径穿越校验。
+- **不访问相册与对方主页**：仅调用三项数据接口（`主页 / 说说 / 留言板`），从源头切断常见空间访客触发路径；离线浏览归档时不会自动向腾讯服务器拉取任何远程图片或头像。
 
-## 实现与边界
+---
 
-这是独立实现的非官方客户端，网页接口可能变更。协议参考 [qq-zone](https://github.com/qinjintian/qq-zone)、[qq-fetch](https://github.com/Mioyui/qq-fetch)、[iss-qzone-bot](https://github.com/NatoliumP/iss-qzone-bot)（本机 QQNT 快捷登录流程）、[空间名单读写](https://github.com/DevvveQ/WeqBot/blob/d9f3df3958d65bf703ea888def10cd60b33e35a2/packages/protocol/src/web/qzone_friend_permissions.ts) 与[社区文章](https://developer.cloud.tencent.com/article/1908739)。[腾讯用户规则中心](https://rule.tencent.com/rule/3fd52bde-6555-453b-9ab8-c5f1f3d22c62)说明了好友动态相关设置。程序通过请求白名单拦截目标空间页面请求；接口或服务端策略变化时，请按「无痕自检」复核。
+## 快速上手
 
-界面采用浅色背景、蓝色主按钮、分区列表和文字状态。使用系统中文字体，支持键盘焦点及快捷键，不依赖动画或颜色传达权限。
+### 环境要求
+- **操作系统**：Windows 10 / 11（已内置 Edge WebView2 运行时）
+- **Python**：3.14+（建议使用自带 Tcl/Tk 的 Windows 官方发行版）
+
+### 从源码运行
+
+```powershell
+# 1. 克隆仓库
+git clone https://github.com/SakuraLoveForever/QZoneWatch.git
+cd QZoneWatch
+
+# 2. 安装依赖
+python -m pip install -r requirements.txt
+
+# 3. 启动桌面应用（或直接双击 启动.cmd）
+python main.py
+```
+
+> 如需使用轻量级 Tkinter 备用界面，可运行 `python main.py --tk`。
+
+### 本地开发与打包
+
+```powershell
+# 运行全套单元测试（177 项用例）
+python -m unittest discover -v
+
+# 安装打包工具并生成独立单文件可执行程序 dist\QZoneWatch.exe
+python -m pip install pyinstaller==6.20.0
+.\build.ps1
+```
+
+---
+
+## 项目结构
+
+```text
+QZoneWatch/
+├── main.py                      # 应用统一入口
+├── 启动.cmd                      # Windows 双击快捷启动脚本
+├── build.ps1                    # 自动测试 + 单文件 EXE 打包脚本（含专属图标）
+├── requirements.txt             # 运行时依赖清单
+├── qzonewatch/                  # Python 核心源码包
+│   ├── app.py                   # 主调度入口与 Tkinter 备用界面
+│   ├── core/                    # 核心业务与安全模块
+│   │   ├── archive.py           # 账号隔离 SQLite 归档库与 CSV 导出
+│   │   ├── avatar_cache.py      # 好友头像按需缓存
+│   │   ├── local_auth.py        # 本机 QQNT 客户端免扫码授权协议
+│   │   ├── moods.py             # 可暂停/跳过的好友历史说说抓取队列
+│   │   ├── privacy.py           # 本人空间单向限制名单读写与回读校验
+│   │   ├── provider.py          # 空间数据接口客户端与限频重试
+│   │   ├── session_store.py     # Windows DPAPI 加密会话持久化
+│   │   └── traceless.py         # 强制无痕白名单 URL / Referer 拦截器
+│   └── desktop/                 # 桌面壳与 UI 服务层
+│       ├── webui_window.py      # PyWebView 窗口与 Win11 暗色标题栏/任务栏图标
+│       ├── webui_backend.py     # 前后端桥接、并发检测与实时事件推送
+│       ├── webui_server.py      # 127.0.0.1 静态资源与令牌保护本地媒体服务
+│       ├── timeline.py          # Tkinter 备用时间线组件
+│       └── timeline_media.py    # 本地图片/视频安全预览工具
+├── ui/                          # Obsidian Telemetry 前端静态资源与品牌图标
+│   ├── index.html               # 主界面与暗夜哨兵开机动画 DOM
+│   ├── obsidian.css             # 暗夜哨兵设计系统与 GPU 动画样式
+│   ├── app.js                   # 前端交互状态机与开机动画控制器
+│   └── icon.{svg,png,ico}       # 暗夜哨兵矢量与 Win32 多尺寸图标
+├── docs/previews/               # 匿名化演示预览图
+└── tests/                       # 全部 12 组自动化单元测试
+```
+
+---
+
+## 隐私边界与自检
+
+### 本地数据存储位置
+所有运行期个人数据均存放在代码目录之外，**绝不会**写入仓库目录：
+- **归档与媒体**：`%LOCALAPPDATA%\QZoneWatch\data\<你的QQ号>\`（包含 `archive.sqlite3`、`media\`、`avatars\` 与导出的 CSV）
+- **加密登录态**：`%LOCALAPPDATA%\QZoneWatch\data\.sessions\`（Windows DPAPI 加密，仅当前 Windows 用户本机可解密）
+
+### 结果解读与无痕自检建议
+- **权限状态说明**：`拒绝访问` 仅代表当前登录账号无法读取对应数据接口，**不能单独证明**对方删除好友或单独针对你设置了屏蔽；`未知` 仅代表本次请求限频、超时或格式异常，不会覆盖上次可比较结论。
+- **对等反制边界**：仅操作本人空间的**单向禁止访问名单**，不修改 QQ 好友「仅聊天」、不修改「不看对方空间」、不删除好友，且必须由用户显式触发并二次确认。
+- **推荐自检方式**：接口策略可能随服务端变更。建议先使用两个自控测试账号，记录目标访客页基线后执行单人检测并延迟复查；若发现异常请立即停止在线操作。
+
+---
+
+## 致谢与声明
+
+本项目为独立实现的非官方开源桌面工具，仅供个人数据备份与隐私状态自查学习交流使用。协议与无痕边界设计参考了以下开源项目与公开资料：
+- [qq-fetch](https://github.com/Mioyui/qq-fetch)（URL 白名单与无痕拦截思路）
+- [qq-zone](https://github.com/qinjintian/qq-zone) / [qzone-watch](https://github.com/zhaofan128/qzone-watch)（批量状态探测参考）
+- [iss-qzone-bot](https://github.com/NatoliumP/iss-qzone-bot)（本机 QQNT 快捷登录流程参考）
+- [WeqBot](https://github.com/DevvveQ/WeqBot/blob/d9f3df3958d65bf703ea888def10cd60b33e35a2/packages/protocol/src/web/qzone_friend_permissions.ts)（空间名单读写协议参考）
+
+> 请遵守相关平台服务协议与当地法律法规，合理控制检测频率，切勿用于任何未经授权的批量抓取或滥用场景。

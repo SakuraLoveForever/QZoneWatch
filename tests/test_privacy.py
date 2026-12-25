@@ -2,9 +2,9 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from privacy import ENTRY_ENDPOINT, READ_ENDPOINT, WRITE_URL, MODULES, reciprocate
-from provider import SessionExpired
-from traceless import TracelessViolation
+from qzonewatch.core.privacy import ENTRY_ENDPOINT, READ_ENDPOINT, WRITE_URL, MODULES, reciprocate
+from qzonewatch.core.provider import SessionExpired
+from qzonewatch.core.traceless import TracelessViolation
 
 
 def reply(*uins, **extra):
@@ -160,7 +160,7 @@ class PrivacyTests(unittest.TestCase):
         self.client.session.post.assert_not_called()
 
     def test_write_url_guard_blocks_page_url_and_send_violation(self):
-        with patch("privacy.WRITE_URL", "https://user.qzone.qq.com/20001"):
+        with patch("qzonewatch.core.privacy.WRITE_URL", "https://user.qzone.qq.com/20001"):
             with self.assertRaises(TracelessViolation):
                 self.run_action()
         self.client.session.post.assert_not_called()

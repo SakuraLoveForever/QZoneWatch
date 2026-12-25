@@ -16,7 +16,7 @@ import time
 
 import requests
 
-from provider import Cancelled, ProviderError, SessionExpired, _api_status
+from qzonewatch.core.provider import Cancelled, ProviderError, SessionExpired, _api_status
 
 
 class SessionStoreError(OSError):

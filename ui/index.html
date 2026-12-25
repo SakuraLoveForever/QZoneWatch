@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QZoneWatch · 暗夜哨兵</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/obsidian.css" />
+</head>
+<body class="is-booting">
+  <!-- =================================================================
+       OBSIDIAN SENTINEL BOOT SEQUENCE
+       ================================================================= -->
+  <div id="boot-splash" class="boot-splash" role="status" aria-live="polite" aria-label="QZoneWatch 正在启动">
+    <div class="boot-grid" aria-hidden="true"></div>
+    <div class="boot-aura boot-aura-a" aria-hidden="true"></div>
+    <div class="boot-aura boot-aura-b" aria-hidden="true"></div>
+    <div class="boot-scanline" aria-hidden="true"></div>
+
+    <!-- Tactical HUD Corner Brackets -->
+    <div class="boot-hud" aria-hidden="true">
+      <div class="boot-corner tl"><span class="mono">OBSIDIAN // SENTINEL</span></div>
+      <div class="boot-corner tr"><span class="mono">DPAPI · TRACELESS</span></div>
+      <div class="boot-corner bl"><span class="mono">LOOPBACK 127.0.0.1</span></div>
+      <div class="boot-corner br"><span class="mono">CSP STRICT</span></div>
+    </div>
+
+    <div class="boot-stage">
+      <div class="boot-emblem-wrap" aria-hidden="true">
+        <div class="boot-ripple boot-ripple-1"></div>
+        <div class="boot-ripple boot-ripple-2"></div>
+
+        <svg class="boot-emblem" viewBox="0 0 512 512" fill="none">
+          <defs>
+            <linearGradient id="bs-shield-l" x1="120" y1="88" x2="260" y2="424" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#22365e"/>
+              <stop offset="55%" stop-color="#111b31"/>
+              <stop offset="100%" stop-color="#090f1d"/>
+            </linearGradient>
+            <linearGradient id="bs-shield-r" x1="256" y1="88" x2="396" y2="424" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#162442"/>
+              <stop offset="60%" stop-color="#0b1223"/>
+              <stop offset="100%" stop-color="#060a14"/>
+            </linearGradient>
+            <linearGradient id="bs-shield-stroke" x1="124" y1="82" x2="394" y2="434" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#bae6fd"/>
+              <stop offset="40%" stop-color="#528bff"/>
+              <stop offset="100%" stop-color="#38bdf8"/>
+            </linearGradient>
+            <linearGradient id="bs-eye-stroke" x1="156" y1="204" x2="356" y2="284" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#7dd3fc"/>
+              <stop offset="50%" stop-color="#f0f9ff"/>
+              <stop offset="100%" stop-color="#528bff"/>
+            </linearGradient>
+            <radialGradient id="bs-iris-grad" cx="256" cy="244" r="45" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#e0f2fe"/>
+              <stop offset="34%" stop-color="#38bdf8"/>
+              <stop offset="74%" stop-color="#2563eb"/>
+              <stop offset="100%" stop-color="#0b1530"/>
+            </radialGradient>
+            <linearGradient id="bs-radar-grad" x1="256" y1="244" x2="350" y2="152" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#34d399" stop-opacity="0.52"/>
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/>
+            </linearGradient>
+            <clipPath id="bs-shield-clip">
+              <path d="M256 88 L386 138 L386 250 C386 336 328 392 256 424 C184 392 126 336 126 250 L126 138 Z"/>
+            </clipPath>
+            <clipPath id="bs-eye-clip">
+              <path d="M156 244 Q256 156 356 244 Q256 332 156 244 Z"/>
+            </clipPath>
+            <filter id="bs-glow" x="-25%" y="-25%" width="150%" height="150%">
+              <feGaussianBlur stdDeviation="7" result="blur"/>
+              <feMerge>
+                <feMergeNode in="blur"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+          </defs>
+
+          <!-- Counter-Rotating Orbital Telemetry Rings -->
+          <g class="boot-orbit-outer">
+            <circle cx="256" cy="256" r="228" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="14 14"/>
+            <path d="M72 122 A228 228 0 0 1 168 45" stroke="#7dd3fc" stroke-opacity="0.82" stroke-width="4" stroke-linecap="round"/>
+            <path d="M440 390 A228 228 0 0 1 344 467" stroke="#34d399" stroke-opacity="0.82" stroke-width="4" stroke-linecap="round"/>
+          </g>
+          <g class="boot-orbit-inner">
+            <circle cx="256" cy="256" r="196" stroke="#528bff" stroke-opacity="0.24" stroke-width="1.8" stroke-dasharray="6 10"/>
+            <path d="M424 156 A196 196 0 0 1 446 218" stroke="#528bff" stroke-opacity="0.8" stroke-width="3.5" stroke-linecap="round"/>
+            <path d="M88 356 A196 196 0 0 1 66 294" stroke="#38bdf8" stroke-opacity="0.68" stroke-width="3.5" stroke-linecap="round"/>
+          </g>
+
+          <!-- Shield Obsidian Body & Internal Radar Sweep -->
+          <g class="boot-shield-body">
+            <path d="M256 80 L394 133 L394 252 C394 344 333 402 256 434 C179 402 118 344 118 252 L118 133 Z" fill="url(#bs-shield-l)"/>
+            <path d="M256 80 L394 133 L394 252 C394 344 333 402 256 434 Z" fill="url(#bs-shield-r)"/>
+            <line x1="256" y1="88" x2="256" y2="426" stroke="#7dd3fc" stroke-opacity="0.18" stroke-width="2"/>
+            <g clip-path="url(#bs-shield-clip)">
+              <circle cx="256" cy="244" r="108" stroke="#38bdf8" stroke-opacity="0.14" stroke-width="2"/>
+              <g class="boot-radar-rotor">
+                <path d="M256 244 L344 138 A138 138 0 0 1 394 244 Z" fill="url(#bs-radar-grad)"/>
+                <line x1="256" y1="244" x2="344" y2="138" stroke="#34d399" stroke-opacity="0.92" stroke-width="3.5" stroke-linecap="round"/>
+              </g>
+            </g>
+            <path d="M256 105 L370 149 L370 250 C370 327 319 378 256 406 C193 378 142 327 142 250 L142 149 Z"
+                  stroke="#6ca0ff" stroke-opacity="0.28" stroke-width="2.5"/>
+          </g>
+
+          <!-- Laser-Traced Glowing Shield Outline -->
+          <path class="boot-shield-trace" pathLength="1000"
+                d="M256 80 L394 133 L394 252 C394 344 333 402 256 434 C179 402 118 344 118 252 L118 133 Z"
+                stroke="url(#bs-shield-stroke)" stroke-width="9" stroke-linejoin="round" filter="url(#bs-glow)"/>
+
+          <!-- Cyber-Sentinel Eye Aperture & Lock-On Iris -->
+          <g class="boot-eye-group">
+            <path d="M156 244 Q256 156 356 244 Q256 332 156 244 Z" fill="#071022" fill-opacity="0.94"/>
+            <g clip-path="url(#bs-eye-clip)">
+              <g class="boot-iris-core">
+                <circle cx="256" cy="244" r="45" fill="url(#bs-iris-grad)" stroke="#bae6fd" stroke-opacity="0.86" stroke-width="3.2"/>
+                <circle class="boot-reticle-spin" cx="256" cy="244" r="32" stroke="#e0f2fe" stroke-opacity="0.7" stroke-width="2.2" stroke-dasharray="9 6"/>
+                <circle cx="256" cy="244" r="18" fill="#050b18" stroke="#7dd3fc" stroke-width="2.8"/>
+                <circle cx="256" cy="244" r="7.5" fill="#ffffff" filter="url(#bs-glow)"/>
+                <circle cx="243" cy="231" r="4.5" fill="#e0f2fe" fill-opacity="0.9"/>
+              </g>
+            </g>
+            <path d="M156 244 Q256 156 356 244 Q256 332 156 244 Z"
+                  stroke="url(#bs-eye-stroke)" stroke-width="7.5" stroke-linejoin="round" filter="url(#bs-glow)"/>
+          </g>
+
+          <!-- Emerald Active Sentinel Beacon -->
+          <g class="boot-beacon">
+            <circle cx="350" cy="148" r="17" fill="#34d399" fill-opacity="0.25"/>
+            <circle cx="350" cy="148" r="7.5" fill="#34d399" filter="url(#bs-glow)"/>
+          </g>
+        </svg>
+      </div>
+
+      <div class="boot-brand">
+        <div class="boot-title" data-text="QZoneWatch">QZoneWatch</div>
+        <div class="boot-subtitle mono">暗夜哨兵 · OBSIDIAN TELEMETRY</div>
+      </div>
+
+      <div class="boot-telemetry">
+        <div class="boot-progress-track">
+          <div id="boot-progress-fill" class="boot-progress-fill"></div>
+        </div>
+        <div class="boot-status-row mono">
+          <span id="boot-status-step" class="boot-status-step">01/04</span>
+          <span id="boot-status-text" class="boot-status-text">校验无痕白名单护盾 · DPAPI &amp; CSP</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="boot-skip-hint mono">点击任意处或按 Esc 跳过</div>
+  </div>
+
+  <div class="app-shell">
+    <!-- =================================================================
+         LEFT COMMAND SIDEBAR
+         ================================================================= -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <!-- Brand Identity -->
+        <div class="brand">
+          <button id="btn-replay-boot" class="brand-mark" type="button" title="点击重播开机动画" aria-label="QZoneWatch 图标，点击重播开机动画">
+            <img src="/icon.svg" alt="" width="36" height="36" draggable="false" />
+          </button>
+          <div class="brand-text">
+            <div class="brand-title">QZoneWatch</div>
+            <div class="brand-sub">OBSIDIAN TELEMETRY</div>
+          </div>
+        </div>
+
+        <!-- Account Vault Card -->
+        <section class="account-card">
+          <div class="account-head">
+            <div class="account-avatar" id="account-avatar">Q</div>
+            <div class="account-meta">
+              <div class="account-label">本地账号</div>
+              <select id="account-select" class="account-select mono" aria-label="选择本地账号">
+                <option value="">未加载账号</option>
+              </select>
+            </div>
+            <span id="online-badge" class="badge badge-muted">离线</span>
+          </div>
+          <div class="account-actions">
+            <button id="btn-open-login" class="btn btn-primary btn-sm" type="button">授权 / 登录</button>
+            <button id="btn-session-quick" class="btn btn-secondary btn-sm" type="button">恢复登录</button>
+          </div>
+        </section>
+
+        <!-- Primary Navigation -->
+        <nav class="nav-group" aria-label="主视图">
+          <div class="nav-section-title">工作区</div>
+          <button class="nav-item active" data-view="friends" type="button">
+            <span class="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                <circle cx="9" cy="7" r="4"/>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+              </svg>
+              <span>好友与权限</span>
+            </span>
+            <span class="nav-count mono" id="nav-count-friends">0</span>
+          </button>
+
+          <button class="nav-item" data-view="posts" type="button">
+            <span class="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2"/>
+                <line x1="16" y1="2" x2="16" y2="6"/>
+                <line x1="8" y1="2" x2="8" y2="6"/>
+                <line x1="3" y1="10" x2="21" y2="10"/>
+              </svg>
+              <span>动态归档</span>
+            </span>
+            <span class="nav-count mono" id="nav-count-posts">0</span>
+          </button>
+
+          <button class="nav-item" data-view="events" type="button">
+            <span class="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+              </svg>
+              <span>变化历史</span>
+            </span>
+            <span class="nav-count mono" id="nav-count-events">0</span>
+          </button>
+        </nav>
+
+        <!-- Quick Console -->
+        <div class="nav-group">
+          <div class="nav-section-title">快捷控制台</div>
+          <button id="btn-quick-moods" class="nav-item" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span>按好友抓取说说</span>
+            </span>
+          </button>
+          <button id="btn-quick-restrict" class="nav-item" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>
+              </svg>
+              <span>批量对等反制</span>
+            </span>
+          </button>
+          <button id="btn-open-export-dir" class="nav-item" type="button">
+            <span class="nav-item-left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span>打开导出目录</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Traceless Boundary Shield -->
+      <button id="btn-traceless-info" class="shield-card" type="button">
+        <div class="shield-head">
+          <span class="shield-title">
+            <span class="pulse-dot"></span>
+            无痕请求护盾
+          </span>
+          <span class="shield-tag mono">DPAPI</span>
+        </div>
+        <p class="shield-desc">仅放行白名单数据接口；目标主页、详情页与相册页在发出前拦截。</p>
+      </button>
+    </aside>
+
+    <!-- =================================================================
+         MAIN WORKSPACE
+         ================================================================= -->
+    <div class="workspace">
+      <!-- Top Command Bar -->
+      <header class="topbar">
+        <div class="search-box">
+          <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="search-input" type="text" placeholder="搜索备注、QQ 号或动态关键词" autocomplete="off" />
+          <button id="btn-clear-search" class="search-clear hidden" type="button" title="清空搜索">×</button>
+          <kbd class="kbd-hint mono">Ctrl+F</kbd>
+        </div>
+
+        <div class="topbar-actions">
+          <button id="btn-sync-friends" class="btn btn-secondary" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"/>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+            <span>更新好友名单</span>
+          </button>
+          <button id="btn-export-csv" class="btn btn-secondary" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            <span>导出 CSV</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable Viewport -->
+      <main class="content-scroll">
+        <!-- 6 Interactive KPI Telemetry Strip -->
+        <section class="kpi-grid" id="kpi-grid" aria-label="核心统计">
+          <button class="kpi-card active" data-kpi="all" type="button">
+            <div class="kpi-top">
+              <span class="kpi-label">当前好友</span>
+              <span class="kpi-tag mono">ALL</span>
+            </div>
+            <div class="kpi-value mono" id="kpi-friends">0</div>
+          </button>
+          <button class="kpi-card" data-kpi="accessible" type="button">
+            <div class="kpi-top">
+              <span class="kpi-label">正常开放</span>
+              <span class="dot dot-ok"></span>
+            </div>
+            <div class="kpi-value mono text-ok" id="kpi-accessible">0</div>
+          </button>
+          <button class="kpi-card" data-kpi="restricted" type="button">
+            <div class="kpi-top">
+              <span class="kpi-label">存在明确拒绝</span>
+              <span class="dot dot-danger"></span>
+            </div>
+            <div class="kpi-value mono text-danger" id="kpi-restricted">0</div>
+          </button>
+          <button class="kpi-card" data-kpi="pending" type="button">
+            <div class="kpi-top">
+              <span class="kpi-label">待检测 / 复查</span>
+              <span class="dot dot-warn"></span>
+            </div>
+            <div class="kpi-value mono text-warn" id="kpi-pending">0</div>
+          </button>
+          <button class="kpi-card" data-kpi="posts" type="button" title="点击直接查看全部已归档动态">
+            <div class="kpi-top">
+              <span class="kpi-label">已归档动态</span>
+              <span class="kpi-tag mono text-accent">看动态 ↗</span>
+            </div>
+            <div class="kpi-value mono text-accent" id="kpi-posts">0</div>
+          </button>
+          <button class="kpi-card" data-kpi="events" type="button">
+            <div class="kpi-top">
+              <span class="kpi-label">变化记录</span>
+              <span class="kpi-tag mono">LOG</span>
+            </div>
+            <div class="kpi-value mono" id="kpi-events">0</div>
+          </button>
+        </section>
+
+        <!-- =============================================================
+             VIEW 1: 好友与权限
+             ============================================================= -->
+        <section id="view-friends" class="view-pane">
+          <div class="view-header">
+            <div class="view-title-group">
+              <h1 class="view-title">好友与权限矩阵</h1>
+              <span id="friends-filter-tag" class="badge badge-muted">显示全部</span>
+            </div>
+            <div class="view-controls">
+              <label class="chip-control">
+                <input type="checkbox" id="chk-only-star" />
+                <span>仅看关注 ★</span>
+              </label>
+              <label class="chip-control">
+                <input type="checkbox" id="chk-only-archived" />
+                <span>仅看有归档</span>
+              </label>
+              <label class="chip-control" id="wrap-auto-restrict" title="本次检测结束后，自动对满足已保存反制规则的好友执行对等反制">
+                <input type="checkbox" id="chk-auto-restrict" />
+                <span>检测后自动反制</span>
+              </label>
+              <button id="btn-restrict-rules" class="btn btn-secondary btn-sm" type="button" title="设置并保存对等反制的触发规则">规则：主页+说说</button>
+              <div class="segmented" id="speed-presets" role="group" aria-label="检测速度档位">
+                <button type="button" class="seg-btn" data-speed="safe" title="1 并发 · 1.5 秒间隔（极低风控）">稳健</button>
+                <button type="button" class="seg-btn active" data-speed="balanced" title="2 并发 · 0.8 秒间隔（速度与安全推荐平衡）">平衡</button>
+                <button type="button" class="seg-btn" data-speed="fast" title="3 并发 · 0.4 秒间隔（安全上限内提速）">较快</button>
+              </div>
+              <label class="chip-control" title="同时检测的好友数量（安全范围 1–4）">
+                <span class="muted">并发</span>
+                <input type="number" id="input-probe-concurrency" class="mini-num mono" min="1" max="4" step="1" value="2" />
+              </label>
+              <label class="chip-control" title="每次发包最小间隔秒数（安全范围 0.3–120）">
+                <span class="muted">间隔</span>
+                <input type="number" id="input-probe-delay" class="mini-num mono" min="0.3" max="120" step="0.1" value="0.8" />
+                <span class="muted">秒</span>
+              </label>
+              <button id="btn-mood-list" class="btn btn-secondary btn-sm" type="button">抓列表说说</button>
+              <button id="btn-probe-all" class="btn btn-primary btn-sm" type="button">检测当前列表</button>
+              <button id="btn-restrict-batch" class="btn btn-danger-solid btn-sm hidden" type="button">一键对等反制</button>
+            </div>
+          </div>
+
+          <div class="master-detail">
+            <!-- Friends Table -->
+            <div class="panel table-panel">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th class="col-check"><input type="checkbox" id="chk-select-all" aria-label="全选当前列表" /></th>
+                      <th class="col-star">关注</th>
+                      <th>好友备注 / QQ 号</th>
+                      <th class="text-center">主页</th>
+                      <th class="text-center">说说</th>
+                      <th class="text-center">留言板</th>
+                      <th>综合状态</th>
+                      <th>归档 / 最近检测</th>
+                      <th id="th-friend-action" class="text-center hidden">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="friends-tbody"></tbody>
+                </table>
+              </div>
+              <div id="friends-empty" class="empty-state hidden">
+                <div class="empty-icon">◈</div>
+                <div class="empty-title">暂无符合条件的好友</div>
+                <div class="empty-sub">请先完成「本机 QQ 授权」或「扫码登录」，然后点击右上角「更新好友名单」；或清空当前筛选条件。</div>
+              </div>
+            </div>
+
+            <!-- Right Slide-Over Friend Inspector -->
+            <aside id="friend-inspector" class="panel inspector-panel"></aside>
+          </div>
+        </section>
+
+        <!-- =============================================================
+             VIEW 2: 动态归档
+             ============================================================= -->
+        <section id="view-posts" class="view-pane hidden">
+          <div class="view-header">
+            <div class="view-title-group">
+              <h1 class="view-title">动态归档馆</h1>
+              <div class="segmented" role="tablist">
+                <button id="btn-post-timeline" class="seg-btn active" type="button">时间线</button>
+                <button id="btn-post-list" class="seg-btn" type="button">列表详情</button>
+              </div>
+              <select id="author-select" class="select-input author-select" aria-label="按作者筛选">
+                <option value="">全部好友</option>
+              </select>
+              <button id="btn-all-authors" class="btn btn-ghost btn-sm hidden" type="button">看全部好友</button>
+            </div>
+            <div class="view-controls">
+              <button id="btn-cache-avatars" class="btn btn-secondary btn-sm" type="button">缓存头像</button>
+              <button id="btn-archive-now" class="btn btn-primary btn-sm" type="button">归档个人中心动态</button>
+            </div>
+          </div>
+
+          <!-- Archive Settings & Pagination Subbar -->
+          <div class="archive-subbar">
+            <div class="archive-options">
+              <label class="chip-control">
+                <span class="muted">每次</span>
+                <input type="number" id="input-archive-pages" class="mini-num mono" min="1" max="100" value="5" />
+                <span class="muted">页</span>
+              </label>
+              <label class="chip-control">
+                <input type="checkbox" id="chk-save-media" checked />
+                <span>保存媒体</span>
+              </label>
+              <label class="chip-control">
+                <input type="checkbox" id="chk-timer" />
+                <span>定时</span>
+                <input type="number" id="input-timer-minutes" class="mini-num mono" min="10" max="1440" value="30" />
+                <span class="muted">分</span>
+              </label>
+            </div>
+            <div class="timeline-nav">
+              <span id="posts-summary" class="muted mono">共 0 条 · 从新到旧</span>
+              <button id="btn-prev-page" class="btn btn-secondary btn-xs" type="button">上一页</button>
+              <span id="posts-page-label" class="muted mono">第 1 / 1 页</span>
+              <button id="btn-next-page" class="btn btn-secondary btn-xs" type="button">下一页</button>
+              <button id="btn-scroll-top" class="btn btn-ghost btn-xs" type="button">顶部 ↑</button>
+            </div>
+          </div>
+
+          <!-- Timeline Stream -->
+          <div id="posts-timeline" class="timeline-stream"></div>
+
+          <!-- Split List Mode -->
+          <div id="posts-list-pane" class="posts-split hidden">
+            <div class="panel table-panel">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>好友</th>
+                      <th>QQ 号</th>
+                      <th>发布时间</th>
+                      <th>内容摘要</th>
+                    </tr>
+                  </thead>
+                  <tbody id="posts-list-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div id="post-detail-pane" class="panel post-detail-panel"></div>
+          </div>
+        </section>
+
+        <!-- =============================================================
+             VIEW 3: 变化历史
+             ============================================================= -->
+        <section id="view-events" class="view-pane hidden">
+          <div class="view-header">
+            <div class="view-title-group">
+              <h1 class="view-title">权限与状态变化历史</h1>
+              <span class="muted">按观察时间倒序 · 未知结果不覆盖上次可比较状态</span>
+            </div>
+          </div>
+          <div class="notice-banner">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+            <span>检测时间仅表示观察到变化的时间。好友从返回名单消失和动态不可见均不能单独证明对方删除或单独屏蔽。</span>
+          </div>
+          <div class="panel events-panel" id="events-list"></div>
+        </section>
+      </main>
+
+      <!-- Floating Selection Dock -->
+      <div id="selection-dock" class="selection-dock hidden" role="toolbar" aria-label="批量操作">
+        <span id="dock-count" class="dock-count mono">已选 0 位</span>
+        <div class="dock-divider"></div>
+        <button id="btn-probe-selected" class="btn btn-primary btn-sm" type="button">检测选中</button>
+        <button id="btn-mood-selected" class="btn btn-secondary btn-sm" type="button">抓取说说</button>
+        <button id="btn-star-selected" class="btn btn-secondary btn-sm" type="button">关注 / 取消</button>
+        <button id="btn-restrict-selected" class="btn btn-danger btn-sm" type="button">对等反制</button>
+        <button id="btn-clear-selection" class="btn btn-ghost btn-sm" type="button">清空</button>
+      </div>
+
+      <!-- Bottom Telemetry Footer -->
+      <footer class="statusbar">
+        <div class="status-left">
+          <div id="progress-bar" class="progress-track hidden" aria-hidden="true">
+            <div id="progress-fill" class="progress-runner"></div>
+          </div>
+          <span id="status-indicator" class="status-dot"></span>
+          <span id="status-text" class="status-text">正在初始化本地工作区</span>
+        </div>
+        <div class="status-right">
+          <span id="timer-pill" class="badge badge-accent hidden mono">定时归档运行中</span>
+          <button id="btn-cancel-task" class="btn btn-danger btn-xs hidden" type="button">停止任务 (Esc)</button>
+          <span class="status-tag mono">TRACELESS · ACTIVE</span>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ===================================================================
+       NATIVE <dialog> FLAGSHIP MODALS
+       =================================================================== -->
+
+  <!-- 1. Login & Session Vault Modal -->
+  <dialog id="dialog-login" class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <h2 class="modal-title">授权与本地会话保险箱</h2>
+        <p class="modal-sub">无需 QQ 密码 · 仅通过无痕白名单与本机回环完成登录</p>
+      </div>
+      <button class="icon-close" data-close-dialog="dialog-login" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="login-grid">
+      <div class="subcard login-card">
+        <div>
+          <span class="badge badge-ok">推荐 · 免扫码</span>
+          <h3 class="subcard-title">本机 QQ 一键授权</h3>
+          <p class="subcard-desc">如果这台 Windows 上的 PC QQ（NTQQ）已登录，直接通过本地回环只读端点复用登录，不读取或解密 QQ 本地数据库。</p>
+        </div>
+        <button id="btn-login-local" class="btn btn-primary full-width" type="button">读取本机 QQ 授权</button>
+      </div>
+      <div class="subcard login-card qr-card">
+        <div id="qr-stage" class="qr-stage">
+          <div class="qr-placeholder">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="3" y="3" width="7" height="7" rx="1"/>
+              <rect x="14" y="3" width="7" height="7" rx="1"/>
+              <rect x="3" y="14" width="7" height="7" rx="1"/>
+              <path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/>
+            </svg>
+            <span>点击下方获取手机 QQ 登录二维码</span>
+          </div>
+          <img id="qr-image" class="qr-image hidden" alt="手机 QQ 扫码登录二维码" />
+        </div>
+        <button id="btn-login-qr" class="btn btn-secondary full-width" type="button">获取扫码登录二维码</button>
+      </div>
+    </div>
+    <div class="modal-footer-bar">
+      <label class="check-row">
+        <input type="checkbox" id="chk-save-session" checked />
+        <span>使用 Windows DPAPI 加密保存登录状态（仅当前 Windows 用户可读）</span>
+      </label>
+      <div class="modal-footer-btns">
+        <button id="btn-restore-session" class="btn btn-secondary btn-sm" type="button">恢复已保存登录</button>
+        <button id="btn-forget-session" class="btn btn-danger btn-sm" type="button">退出并忘记登录</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 2. Friend Mood Crawl Console Modal -->
+  <dialog id="dialog-mood" class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <h2 class="modal-title">按好友从新到旧抓取说说</h2>
+        <p id="mood-target-summary" class="modal-sub">本轮 0 位好友</p>
+      </div>
+      <button class="icon-close" id="btn-close-mood" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="mood-options" id="mood-options">
+      <label class="radio-card">
+        <input type="radio" name="mood-mode" value="recent" checked />
+        <div class="radio-inline">
+          <span class="radio-title">每人最近</span>
+          <input type="number" id="input-mood-limit" class="mini-num mono" min="1" max="1000000" value="10" />
+          <span class="radio-desc">条，抓完自动转下一人（默认）</span>
+        </div>
+      </label>
+      <label class="radio-card">
+        <input type="radio" name="mood-mode" value="all" />
+        <div>
+          <div class="radio-title">全部可见说说</div>
+          <div class="radio-desc">从最新一条开始独立分页，直到读完当前账号可见的历史。</div>
+        </div>
+      </label>
+      <label class="radio-card">
+        <input type="radio" name="mood-mode" value="incremental" />
+        <div>
+          <div class="radio-title">增量补抓</div>
+          <div class="radio-desc">遇到该好友上次完整抓取的最新非置顶说说后自动转下一人。</div>
+        </div>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="chk-mood-media" checked />
+        <span>保存可获取的图片、视频等本地媒体（逐跳校验白名单 CDN）</span>
+      </label>
+    </div>
+    <div class="notice-banner compact">
+      <span>无痕模式仅调用说说列表数据接口，不打开好友主页、详情页或相册页。暂停会等待当前页写入完成；下一人会保留当前已保存的说说。</span>
+    </div>
+    <div class="mood-live-status mono" id="mood-status-box">等待开始 · 每位好友独立分页，历史归档永久保留</div>
+    <div class="modal-footer-bar">
+      <div class="modal-footer-btns">
+        <button id="btn-mood-start" class="btn btn-primary" type="button">开始抓取</button>
+        <button id="btn-mood-pause" class="btn btn-secondary" type="button" disabled>暂停</button>
+        <button id="btn-mood-skip" class="btn btn-secondary" type="button" disabled>保存当前页后下一人</button>
+      </div>
+      <button id="btn-mood-stop" class="btn btn-danger" type="button" disabled>停止</button>
+    </div>
+  </dialog>
+
+  <!-- 3. Reciprocal Space Restriction Guard Modal -->
+  <dialog id="dialog-restrict" class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <span class="badge badge-danger">对等反制确认</span>
+        <h2 class="modal-title" style="margin-top:8px;">确认执行对等反制（禁止对方看我的空间）</h2>
+        <p id="restrict-summary" class="modal-sub"></p>
+      </div>
+      <button class="icon-close" data-close-dialog="dialog-restrict" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="notice-banner compact">
+      <span id="restrict-rule-notice">以下好友满足当前保存的反制规则。确认后将逐一尝试加入本人空间禁止访问名单，不会设置「仅聊天」或删除好友。若本人空间为「所有人可见」，程序会自动停止写入并提示。</span>
+    </div>
+    <div class="panel table-panel compact-table">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>好友备注</th>
+              <th>QQ 号</th>
+              <th>最近检测时间</th>
+            </tr>
+          </thead>
+          <tbody id="restrict-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="modal-footer-bar">
+      <button id="btn-restrict-open-rules" class="btn btn-ghost btn-sm" type="button">调整反制规则</button>
+      <div class="modal-footer-btns">
+        <button class="btn btn-secondary" data-close-dialog="dialog-restrict" type="button">取消</button>
+        <button id="btn-restrict-confirm" class="btn btn-danger" type="button">核对无误，确认执行</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 3b. Counter-Restriction Rules Settings Modal -->
+  <dialog id="dialog-restrict-rules" class="modal modal-md">
+    <div class="modal-head">
+      <div>
+        <span class="badge badge-accent">持久化规则配置</span>
+        <h2 class="modal-title" style="margin-top:8px;">对等反制触发规则</h2>
+        <p class="modal-sub">勾选的条件全部为「明确拒绝」时，即判定为可反制对象（自动保存，重启后依然生效）</p>
+      </div>
+      <button class="icon-close" data-close-dialog="dialog-restrict-rules" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="mood-options">
+      <label class="radio-card">
+        <input type="checkbox" class="rule-check" value="主页" checked />
+        <div>
+          <div class="radio-title">主页明确拒绝</div>
+          <div class="radio-desc">个人信息接口明确返回拒绝访问（推荐勾选）</div>
+        </div>
+      </label>
+      <label class="radio-card">
+        <input type="checkbox" class="rule-check" value="说说" checked />
+        <div>
+          <div class="radio-title">说说明确拒绝</div>
+          <div class="radio-desc">说说列表接口明确返回拒绝访问（推荐勾选）</div>
+        </div>
+      </label>
+      <label class="radio-card">
+        <input type="checkbox" class="rule-check" value="留言板" />
+        <div>
+          <div class="radio-title">留言板明确拒绝</div>
+          <div class="radio-desc">留言板接口明确返回拒绝访问（可选，不勾选可避免留言板偶发未知时漏掉）</div>
+        </div>
+      </label>
+    </div>
+    <div class="notice-banner compact">
+      <span id="rule-preview-text">当前将保存规则：主页 + 说说 均明确拒绝时执行对等反制</span>
+    </div>
+    <div class="modal-footer-bar end">
+      <button class="btn btn-secondary" data-close-dialog="dialog-restrict-rules" type="button">取消</button>
+      <button id="btn-save-restrict-rules" class="btn btn-primary" type="button">保存规则</button>
+    </div>
+  </dialog>
+
+  <!-- 4. Generic Obsidian Confirmation Dialog -->
+  <dialog id="dialog-confirm" class="modal modal-sm">
+    <div class="modal-head">
+      <h2 id="confirm-title" class="modal-title">确认操作</h2>
+      <button class="icon-close" data-close-dialog="dialog-confirm" type="button" aria-label="关闭">✕</button>
+    </div>
+    <p id="confirm-message" class="confirm-body"></p>
+    <div class="modal-footer-bar end">
+      <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">取消</button>
+      <button id="btn-confirm-ok" class="btn btn-primary" type="button">确认继续</button>
+    </div>
+  </dialog>
+
+  <!-- 5. Traceless Policy Dialog -->
+  <dialog id="dialog-traceless" class="modal modal-md">
+    <div class="modal-head">
+      <div>
+        <span class="badge badge-ok">请求层硬约束 · 已激活</span>
+        <h2 class="modal-title" style="margin-top:8px;">无痕请求边界说明</h2>
+      </div>
+      <button class="icon-close" data-close-dialog="dialog-traceless" type="button" aria-label="关闭">✕</button>
+    </div>
+    <ul class="policy-list">
+      <li><strong>协议白名单拦截</strong>：所有出站请求经过 <code class="mono">traceless.py</code> 的主机 + 路径白名单与适配器双校验，对方主页、说说详情页、相册页及相册列表接口会在发出前直接触发 <code class="mono">TracelessViolation</code>。</li>
+      <li><strong>禁止自动重定向</strong>：媒体下载逐跳校验域名和页面白名单，不跟随未知跳转。</li>
+      <li><strong>前端彻底断网</strong>：当前界面运行在受严格 CSP 保护的本地回环环境，离线浏览归档与本地图片绝不发出外部请求。</li>
+      <li><strong>诚实边界</strong>：拒绝访问仅代表当前账号接口读不到，不代表对方单独屏蔽；腾讯服务端策略仍可能变化，建议定期用测试号复核。</li>
+    </ul>
+    <div class="modal-footer-bar end">
+      <button class="btn btn-primary" data-close-dialog="dialog-traceless" type="button">知道了</button>
+    </div>
+  </dialog>
+
+  <!-- 6. Immersive Local Image Darkroom Lightbox -->
+  <dialog id="dialog-lightbox" class="lightbox-dialog">
+    <div class="lightbox-shell">
+      <div class="lightbox-bar top">
+        <span id="lb-title" class="mono">本地图片预览</span>
+        <div class="lightbox-tools">
+          <span id="lb-zoom" class="mono muted">100%</span>
+          <button id="lb-reset-zoom" class="btn btn-secondary btn-xs" type="button">还原缩放</button>
+          <button id="lb-close" class="btn btn-secondary btn-xs" type="button">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div id="lb-viewport" class="lightbox-viewport">
+        <img id="lb-img" class="lightbox-img" alt="本地归档图片" />
+      </div>
+      <div class="lightbox-bar bottom">
+        <button id="lb-prev" class="btn btn-secondary btn-sm" type="button">‹ 上一张</button>
+        <span id="lb-counter" class="mono">1 / 1</span>
+        <button id="lb-next" class="btn btn-secondary btn-sm" type="button">下一张 ›</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Floating Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

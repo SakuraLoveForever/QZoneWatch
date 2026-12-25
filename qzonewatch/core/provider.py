@@ -14,6 +14,8 @@ import re
 import threading
 import time
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -22,7 +24,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from PIL import Image
 
-from traceless import TracelessViolation, assert_traceless
+from qzonewatch.core.traceless import TracelessViolation, assert_traceless
 
 BASE = "https://user.qzone.qq.com/proxy/domain/"
 LOGIN_CODES = {-3000, -4001, -87998}
@@ -77,6 +79,233 @@ def _json(raw: str) -> dict:
         raise ProviderError("接口返回格式无法识别，请稍后重试") from None
     if not isinstance(result, dict):
         raise ProviderError("接口返回格式无法识别，请稍后重试")
+    return result
+
+
+class _JsLiteralParser:
+    """Pure-data, non-executing parser for legacy QZone JS object literals."""
+
+    def __init__(self, src: str):
+        self.src = src
+        self.n = len(src)
+        self.i = 0
+
+    def skip_ws_and_comments(self):
+        src, n = self.src, self.n
+        while self.i < n:
+            ch = src[self.i]
+            if ch in " \t\r\n\f\v":
+                self.i += 1
+            elif ch == "/" and self.i + 1 < n and src[self.i + 1] == "/":
+                self.i += 2
+                while self.i < n and src[self.i] not in "\r\n":
+                    self.i += 1
+            elif ch == "/" and self.i + 1 < n and src[self.i + 1] == "*":
+                end = src.find("*/", self.i + 2)
+                if end == -1:
+                    raise ValueError("unclosed_comment")
+                self.i = end + 2
+            else:
+                break
+
+    def parse(self):
+        self.skip_ws_and_comments()
+        val = self._value(0)
+        self.skip_ws_and_comments()
+        if self.i != self.n:
+            raise ValueError("trailing_tokens")
+        return val
+
+    def _value(self, depth: int):
+        if depth > 64:
+            raise ValueError("max_depth")
+        self.skip_ws_and_comments()
+        if self.i >= self.n:
+            raise ValueError("unexpected_eof")
+        ch = self.src[self.i]
+        if ch == "{":
+            return self._object(depth + 1)
+        if ch == "[":
+            return self._array(depth + 1)
+        if ch in ('"', "'"):
+            return self._string()
+        if ch == "-" or ch.isdigit():
+            return self._number()
+        for word, val in (("true", True), ("false", False), ("null", None), ("undefined", None)):
+            if self.src.startswith(word, self.i):
+                end = self.i + len(word)
+                if end == self.n or not (self.src[end].isalnum() or self.src[end] in "_$"):
+                    self.i = end
+                    return val
+        raise ValueError("unexpected_token")
+
+    def _object(self, depth: int) -> dict:
+        self.i += 1  # '{'
+        out = {}
+        while True:
+            self.skip_ws_and_comments()
+            if self.i >= self.n:
+                raise ValueError("unclosed_object")
+            if self.src[self.i] == "}":
+                self.i += 1
+                return out
+            ch = self.src[self.i]
+            if ch in ('"', "'"):
+                key = self._string()
+            elif ch.isdigit():
+                key = str(self._number())
+            elif ch.isalpha() or ch in "_$":
+                start = self.i
+                while self.i < self.n and (self.src[self.i].isalnum() or self.src[self.i] in "_$"):
+                    self.i += 1
+                key = self.src[start:self.i]
+            else:
+                raise ValueError("invalid_key")
+            self.skip_ws_and_comments()
+            if self.i >= self.n or self.src[self.i] != ":":
+                raise ValueError("expected_colon")
+            self.i += 1
+            val = self._value(depth)
+            if key != "__proto__":
+                out[key] = val
+            self.skip_ws_and_comments()
+            if self.i < self.n and self.src[self.i] == ",":
+                self.i += 1
+                continue
+            if self.i < self.n and self.src[self.i] == "}":
+                self.i += 1
+                return out
+            raise ValueError("expected_comma_or_brace")
+
+    def _array(self, depth: int) -> list:
+        self.i += 1  # '['
+        out = []
+        while True:
+            self.skip_ws_and_comments()
+            if self.i >= self.n:
+                raise ValueError("unclosed_array")
+            if self.src[self.i] == "]":
+                self.i += 1
+                return out
+            if self.src[self.i] == ",":
+                self.i += 1
+                out.append(None)
+                continue
+            out.append(self._value(depth))
+            self.skip_ws_and_comments()
+            if self.i < self.n and self.src[self.i] == ",":
+                self.i += 1
+                continue
+            if self.i < self.n and self.src[self.i] == "]":
+                self.i += 1
+                return out
+            raise ValueError("expected_comma_or_bracket")
+
+    def _string(self) -> str:
+        quote = self.src[self.i]
+        self.i += 1
+        chars = []
+        escapes = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "\\": "\\", "'": "'", '"': '"', "/": "/"}
+        while self.i < self.n:
+            ch = self.src[self.i]
+            if ch == quote:
+                self.i += 1
+                return "".join(chars)
+            if ch == "\\":
+                self.i += 1
+                if self.i >= self.n:
+                    raise ValueError("unclosed_escape")
+                esc = self.src[self.i]
+                if esc in escapes:
+                    chars.append(escapes[esc])
+                    self.i += 1
+                elif esc == "x" and self.i + 2 < self.n:
+                    chars.append(chr(int(self.src[self.i + 1:self.i + 3], 16)))
+                    self.i += 3
+                elif esc == "u" and self.i + 4 < self.n:
+                    chars.append(chr(int(self.src[self.i + 1:self.i + 5], 16)))
+                    self.i += 5
+                elif esc in "\r\n":
+                    if esc == "\r" and self.i + 1 < self.n and self.src[self.i + 1] == "\n":
+                        self.i += 2
+                    else:
+                        self.i += 1
+                else:
+                    chars.append(esc)
+                    self.i += 1
+            else:
+                chars.append(ch)
+                self.i += 1
+        raise ValueError("unclosed_string")
+
+    def _number(self):
+        start = self.i
+        if self.src[self.i] == "-":
+            self.i += 1
+        if self.src.startswith(("0x", "0X"), self.i):
+            self.i += 2
+            hex_start = self.i
+            while self.i < self.n and self.src[self.i] in "0123456789abcdefABCDEF":
+                self.i += 1
+            if self.i == hex_start:
+                raise ValueError("invalid_hex")
+            return int(self.src[start:self.i], 16)
+        is_float = False
+        while self.i < self.n and self.src[self.i].isdigit():
+            self.i += 1
+        if self.i < self.n and self.src[self.i] == ".":
+            is_float = True
+            self.i += 1
+            while self.i < self.n and self.src[self.i].isdigit():
+                self.i += 1
+        if self.i < self.n and self.src[self.i] in "eE":
+            is_float = True
+            self.i += 1
+            if self.i < self.n and self.src[self.i] in "+-":
+                self.i += 1
+            while self.i < self.n and self.src[self.i].isdigit():
+                self.i += 1
+        token = self.src[start:self.i]
+        return float(token) if is_float else int(token)
+
+
+def _parse_qzone_js(raw: str) -> dict:
+    """Parse legacy QZone JSONP/JS-literal/HTML-script callback payloads without eval."""
+    try:
+        return _json(raw)
+    except ProviderError:
+        pass
+    text = str(raw or "").strip().lstrip("\ufeff")
+    if not text:
+        raise ProviderError("接口返回空响应")
+    # Extract inline <script> callback payload if CGI returned an HTML wrapper.
+    if text.startswith("<"):
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", text, re.I | re.S)
+        extracted = ""
+        for script in scripts:
+            m = re.search(r"[\w.$]+\s*\(\s*(\{.*\})\s*\)\s*;?", script, re.S)
+            if m:
+                extracted = m.group(1)
+                break
+        if not extracted:
+            raise ProviderError("接口返回了 HTML 页面，请重新授权或扫码登录")
+        text = extracted
+    else:
+        text = re.sub(r"^(?:\s*(?://[^\r\n]*|/\*.*?\*/))*\s*", "", text, flags=re.S)
+        text = re.sub(r"\s*(?:(?://[^\r\n]*|/\*.*?\*/)\s*)*$", "", text, flags=re.S)
+        # Strip optional try { ... } catch (...) { ... } wrapper around JSONP callback.
+        try_match = re.fullmatch(r"try\s*\{\s*(.*?)\s*\}\s*catch\s*\([^)]*\)\s*\{[^}]*\}\s*;?", text, re.S)
+        if try_match:
+            text = try_match.group(1).strip()
+        cb_match = re.fullmatch(r"[\w.$]+\s*\(\s*(\{.*\})\s*\)\s*;?", text, re.S)
+        if cb_match:
+            text = cb_match.group(1)
+    try:
+        result = _JsLiteralParser(text).parse()
+    except ValueError as exc:
+        raise ProviderError(f"接口返回格式无法识别（{exc}）") from None
+    if not isinstance(result, dict):
+        raise ProviderError("接口返回非对象结构")
     return result
 
 
@@ -352,7 +581,7 @@ def _mood_post(item, owner, nickname):
 class TracelessAdapter(HTTPAdapter):
     """Requests adapter that enforces the allowlist before any socket write."""
     def __init__(self, client):
-        super().__init__()
+        super().__init__(pool_connections=16, pool_maxsize=32)
         self._client = client
 
     def send(self, request, **kwargs):
@@ -363,7 +592,11 @@ class TracelessAdapter(HTTPAdapter):
 class Client:
     def __init__(self, session=None):
         self.session = session or requests.Session()
-        self.session.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"})
+        self.session.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "*/*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        })
         adapter = TracelessAdapter(self)
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
@@ -376,7 +609,9 @@ class Client:
         return _token(self._cookie("p_skey"))
 
     def _cookie(self, key: str) -> str:
-        candidates = [c.value for c in self.session.cookies if c.name == key]
+        lock = getattr(self.session.cookies, "_cookies_lock", None)
+        with (lock if lock is not None else nullcontext()):
+            candidates = [c.value for c in self.session.cookies if c.name == key]
         return candidates[-1] if candidates else ""
 
     def _own_uin(self) -> str:
@@ -391,16 +626,38 @@ class Client:
     def _get(self, url, **kwargs):
         assert_traceless(url, own_uin=self._own_uin())
         try:
-            response = self.session.get(url, timeout=(8, 25), allow_redirects=False, **kwargs)
+            response = self.session.get(url, timeout=(5, 12), allow_redirects=False, **kwargs)
         except requests.RequestException:
             raise ProviderError("网络请求失败，请检查连接或稍后重试") from None
         return response
 
+    _LEGACY_JS_ENDPOINTS = frozenset({
+        "base.qzone.qq.com/cgi-bin/right/get_entryright.cgi",
+        "base.qzone.qq.com/cgi-bin/buddy/cgi_get_black",
+    })
+    _PSKEY_ONLY_ENDPOINTS = frozenset({
+        "base.qzone.qq.com/cgi-bin/right/get_entryright.cgi",
+        "base.qzone.qq.com/cgi-bin/buddy/cgi_get_black",
+        "taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6",
+        "m.qzone.qq.com/cgi-bin/new/get_msgb",
+    })
+
     def _raw(self, endpoint, params) -> str:
-        if not self.uin or not self._cookie("p_skey"):
+        p_skey = self._cookie("p_skey")
+        if not self.uin or not p_skey:
             raise SessionExpired("请先扫码登录")
-        params = dict(params, g_tk=_token(self._cookie("p_skey")))
-        response = self._get(BASE + endpoint, params=params, headers={"Referer": f"https://user.qzone.qq.com/{self.uin}/infocenter", "Origin": "https://user.qzone.qq.com"})
+        params = dict(params, g_tk=_token(p_skey))
+        referer = (
+            f"https://user.qzone.qq.com/{self.uin}"
+            if endpoint in self._LEGACY_JS_ENDPOINTS
+            else f"https://user.qzone.qq.com/{self.uin}/infocenter"
+        )
+        headers = {"Referer": referer}
+        if endpoint in self._PSKEY_ONLY_ENDPOINTS and not any(c in p_skey for c in "\r\n;"):
+            # QZone CGI endpoints return HTTP 500/403 when a global skey is sent
+            # alongside the qzone domain p_skey.
+            headers["Cookie"] = f"uin=o{self.uin}; p_uin=o{self.uin}; p_skey={p_skey}"
+        response = self._get(BASE + endpoint, params=params, headers=headers)
         try:
             if response.status_code in (301, 302, 303, 307, 308):
                 location = response.headers.get("Location", "")
@@ -409,6 +666,8 @@ class Client:
                 raise ProviderError("接口发生重定向，请稍后重试")
             if response.status_code in (401,):
                 raise SessionExpired("登录已失效，请重新扫码")
+            if response.status_code == 501:
+                raise ProviderError("触发腾讯 WAF 拦截（HTTP 501），请稍等后重试")
             if response.status_code != 200:
                 raise ProviderError(f"接口请求未成功（HTTP {response.status_code}）")
             if len(response.content) > 12 * 1024 * 1024:
@@ -419,7 +678,8 @@ class Client:
             response.close()
 
     def _query(self, endpoint, params) -> dict:
-        result = _json(self._raw(endpoint, params))
+        raw = self._raw(endpoint, params)
+        result = _parse_qzone_js(raw) if endpoint in self._LEGACY_JS_ENDPOINTS else _json(raw)
         _api_status(result)
         return result
 
@@ -504,7 +764,7 @@ class Client:
         endpoints are dialed at 127.0.0.1 only; the resulting cookies then go
         through the same guarded Client session used by QR login.
         """
-        from local_auth import (
+        from qzonewatch.core.local_auth import (
             LocalLoginUnavailable, LocalQQTransport, XLOGIN_PARAMS, XLOGIN_URL,
             exchange_clientkey, select_account,
         )
@@ -593,20 +853,21 @@ class Client:
         # 服务端未返回可靠结论时保留未知，不追加好友主页请求。
         return "未知"
 
-    def probe(self, uin: str, stop: threading.Event | None = None) -> dict[str, str]:
+    def probe(self, uin: str, stop: threading.Event | None = None, *, parallel: bool = False) -> dict[str, str]:
         if not str(uin).isdigit():
             raise ValueError("QQ 号必须为数字")
+
         def check_cancelled():
             if stop is not None and stop.is_set():
                 raise Cancelled("权限检测已取消")
+
         check_cancelled()
         requests_to_make = {
             "说说": ("taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6", {"uin": uin, "ftype": "0", "sort": "0", "pos": "0", "num": "1", "replynum": "0", "code_version": "1", "format": "jsonp", "callback": "shine_Callback"}),
             "留言板": ("m.qzone.qq.com/cgi-bin/new/get_msgb", {"uin": self.uin, "hostUin": uin, "start": "0", "num": "1", "format": "jsonp", "inCharset": "utf-8", "outCharset": "utf-8", "hostword": "0", "iNotice": "0"}),
         }
-        answer = {"主页": self.home(uin)}
-        check_cancelled()
-        for name, (endpoint, params) in requests_to_make.items():
+
+        def query_module(name: str, endpoint: str, params: dict) -> str:
             check_cancelled()
             try:
                 result = self._query(endpoint, params)
@@ -616,17 +877,42 @@ class Client:
                     data = result.get("data")
                     if name == "说说":
                         records = result.get("msglist")
-                        state = "开放" if isinstance(records, list) and records else "空" if records == [] and int(result.get("usrinfo", {}).get("msgnum", 0)) == 0 else "未知"
+                        owner = result.get("usrinfo") if isinstance(result.get("usrinfo"), dict) else {}
+                        total = _count(owner.get("msgnum"))
+                        if total is None:
+                            total = _count(result.get("total"))
+                        if isinstance(records, list) and records:
+                            state = "开放"
+                        elif (records == [] or records is None) and total == 0:
+                            state = "空"
+                        else:
+                            state = "未知"
                     elif name == "留言板":
                         records = data.get("commentList") if isinstance(data, dict) else None
                         state = "开放" if isinstance(records, list) and records else "空" if records == [] else "未知"
                     elif not isinstance(data, (dict, list)):
                         state = "未知"
-                answer[name] = state
+                return state
             except (SessionExpired, Cancelled):
                 raise
             except (ProviderError, ValueError, TypeError, AttributeError):
-                answer[name] = "未知"
+                return "未知"
+
+        if parallel:
+            answer: dict[str, str] = {}
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="qzone-probe-mod") as pool:
+                futures = {"主页": pool.submit(self.home, uin)}
+                for name, (endpoint, params) in requests_to_make.items():
+                    futures[name] = pool.submit(query_module, name, endpoint, params)
+                for name, fut in futures.items():
+                    answer[name] = fut.result()
+            check_cancelled()
+            return answer
+
+        answer = {"主页": self.home(uin)}
+        check_cancelled()
+        for name, (endpoint, params) in requests_to_make.items():
+            answer[name] = query_module(name, endpoint, params)
         return answer
 
     def mood_page(self, uin: str, pos: int, num: int = 20) -> tuple[list[dict], bool]:
@@ -640,21 +926,30 @@ class Client:
         if type(pos) is not int or pos < 0 or type(num) is not int or not 1 <= num <= 100:
             raise ValueError("说说分页位置或数量无效")
         result = self._query("taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6", {
-            "uin": uin, "ftype": "0", "sort": "0", "pos": str(pos), "num": str(num),
-            "replynum": "100", "callback": "shine_Callback", "code_version": "1", "format": "jsonp",
-            "need_private_comment": "1", "qzonetoken": self.qzonetoken,
-            "cgi_host": "https://taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6"})
+            "uin": uin,
+            "ftype": "0",
+            "sort": "0",
+            "pos": str(pos),
+            "num": str(num),
+            "replynum": "20",
+            "code_version": "1",
+            "format": "json",
+        })
         state = _api_status(result)
         if state == "拒绝":
             raise PermissionError("当前账号没有权限查看该好友说说")
         if state != "开放":
-            raise ProviderError("说说接口未返回可用数据，请稍后重试")
+            code = result.get("code")
+            suffix = f"（code={code}）" if isinstance(code, int) and code != 0 else ""
+            raise ProviderError(f"说说接口未返回可用数据{suffix}，请稍后重试")
         if "msglist" not in result:
             raise ProviderError("说说列表格式发生变化，未当作抓取完成")
         owner = result.get("usrinfo")
         if not isinstance(owner, dict):
             owner = {}
         total = _count(owner.get("msgnum"))
+        if total is None:
+            total = _count(result.get("total"))
         records = result["msglist"]
         if records is None or records == []:
             if total is not None and total > pos:

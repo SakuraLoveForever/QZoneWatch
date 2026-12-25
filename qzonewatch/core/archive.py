@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 
 MODULES = ("主页", "说说", "留言板")
+DEFAULT_RESTRICT_RULES = ("主页", "说说")
 STATES = {"开放", "拒绝", "空", "未知"}
 
 
@@ -166,6 +167,33 @@ class Archive:
         with self._lock, self._db:
             self._db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('export_dir',?)",
                              (str(path.parent),))
+
+    def restrict_rules(self) -> list[str]:
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key='restrict_rules'").fetchone()
+        if row:
+            try:
+                parsed = json.loads(row["value"])
+                if isinstance(parsed, list):
+                    cleaned = [m for m in MODULES if m in parsed]
+                    if cleaned:
+                        return cleaned
+            except (ValueError, TypeError):
+                pass
+        return list(DEFAULT_RESTRICT_RULES)
+
+    def set_restrict_rules(self, modules) -> list[str]:
+        if not isinstance(modules, (list, tuple, set)):
+            raise ValueError("反制规则格式无效")
+        cleaned = [m for m in MODULES if m in modules]
+        if not cleaned:
+            raise ValueError("请至少勾选一项明确拒绝条件")
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('restrict_rules',?)",
+                (_json(cleaned),),
+            )
+        return cleaned
 
     def mood_boundary(self, uin):
         with self._lock:

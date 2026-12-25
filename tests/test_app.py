@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from PIL import Image
 
-from app import App, STATES
+from qzonewatch.app import App, STATES
 
 
 class FakeArchive:
@@ -145,12 +145,12 @@ class DesktopTests(unittest.TestCase):
     def test_probe_requires_explicit_confirmation(self):
         self.login()
         self.ui.friend_tree.selection_set("0")
-        with patch("app.messagebox.askyesno", return_value=False) as ask:
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=False) as ask:
             self.ui.probe()
         ask.assert_called_once()
         self.client.probe.assert_not_called()
         self.assertFalse(self.ui.busy)
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.probe()
         self.finish()
         self.client.probe.assert_called_once_with("12345", stop=self.ui.stop)
@@ -161,8 +161,8 @@ class DesktopTests(unittest.TestCase):
         self.ui.reciprocal_var.set(True)
         self.client.probe.return_value = dict.fromkeys(STATES, "拒绝")
         apply = Mock(return_value="已核实空间限制")
-        with patch.dict(sys.modules, {"privacy": types.SimpleNamespace(reciprocate=apply)}):
-            with patch("app.messagebox.askyesno", return_value=True) as ask:
+        with patch.dict(sys.modules, {"qzonewatch.core.privacy": types.SimpleNamespace(reciprocate=apply)}):
+            with patch("qzonewatch.app.messagebox.askyesno", return_value=True) as ask:
                 self.ui.probe(True)
                 self.finish()
             self.assertEqual(ask.call_count, 1)
@@ -186,7 +186,7 @@ class DesktopTests(unittest.TestCase):
             stop.set()
             return {s: "开放" for s in STATES}
         self.client.probe.side_effect = probe
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.probe(True)
             self.ui.sync_friends()
         self.finish()
@@ -203,8 +203,8 @@ class DesktopTests(unittest.TestCase):
             raise InterruptedError("request cancelled")
         self.client.probe.side_effect = probe
         apply = Mock()
-        with patch.dict(sys.modules, {"privacy": types.SimpleNamespace(reciprocate=apply)}):
-            with patch("app.messagebox.askyesno", return_value=True):
+        with patch.dict(sys.modules, {"qzonewatch.core.privacy": types.SimpleNamespace(reciprocate=apply)}):
+            with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
                 self.ui.probe(True)
             self.finish()
         self.assertEqual(self.ui.db.records, [])
@@ -227,7 +227,7 @@ class DesktopTests(unittest.TestCase):
                 errors.append("stopped")
             return True
         self.ui.db.save = save
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.archive_now()
         self.finish()
         self.client.download.assert_called_once()
@@ -235,17 +235,17 @@ class DesktopTests(unittest.TestCase):
 
     def test_archive_and_timer_confirmation(self):
         self.login()
-        with patch("app.messagebox.askyesno", return_value=False):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=False):
             self.ui.archive_now()
             self.ui.timer_var.set(True)
             self.ui._toggle_timer()
         self.client.feed.assert_not_called()
         self.assertFalse(self.ui.timer_var.get())
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.archive_now()
         self.finish()
         self.client.feed.assert_called_once_with(0)
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.timer_var.set(True)
             self.ui._toggle_timer()
         self.assertIsNotNone(self.ui._timer_id)
@@ -291,17 +291,17 @@ class DesktopTests(unittest.TestCase):
 
     def test_open_export_dir_and_success_remembers_destination(self):
         self.ui.open_account("123456")
-        with patch("app.os.startfile") as opener:
+        with patch("qzonewatch.app.os.startfile") as opener:
             self.ui.open_export_dir()
         opener.assert_called_once_with(str(Path(self.tmp.name)))
         destination = Path(self.tmp.name) / "exports" / "friends.csv"
         destination.parent.mkdir()
-        with patch("app.filedialog.asksaveasfilename", return_value=str(destination)) as dialog:
+        with patch("qzonewatch.app.filedialog.asksaveasfilename", return_value=str(destination)) as dialog:
             self.ui.export()
         self.assertEqual(self.ui.db.export_dir(), destination.parent)
         self.assertEqual(dialog.call_args.kwargs["initialdir"], self.tmp.name)
         self.assertTrue(destination.exists())
-        with patch("app.os.startfile") as opener:
+        with patch("qzonewatch.app.os.startfile") as opener:
             self.ui.open_export_dir()
         opener.assert_called_once_with(str(destination.parent))
 
@@ -321,7 +321,7 @@ class DesktopTests(unittest.TestCase):
         self.root.update()
         self.assertEqual(self.ui.mood_mode_var.get(), "all")
         self.assertFalse(self.ui.busy)
-        with patch("app.messagebox.askyesno", return_value=False):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=False):
             self.assertFalse(self.ui.start_moods(self.ui.friend_rows))
         self.assertIsNone(self.ui.mood_queue)
         self.assertEqual(str(self.ui.mood_start_button.cget("state")), "normal")
@@ -343,8 +343,8 @@ class DesktopTests(unittest.TestCase):
         runner = Mock()
         runner.run.side_effect = run
         factory = Mock(return_value=runner)
-        with patch.dict(sys.modules, {"moods": types.SimpleNamespace(MoodQueue=factory)}):
-            with patch("app.messagebox.askyesno", return_value=True):
+        with patch.dict(sys.modules, {"qzonewatch.core.moods": types.SimpleNamespace(MoodQueue=factory)}):
+            with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
                 self.assertTrue(self.ui.start_moods(self.ui.friend_rows))
             self.assertTrue(entered.wait(1))
             self.ui.sync_friends()
@@ -373,14 +373,14 @@ class DesktopTests(unittest.TestCase):
         self.ui.open_mood_dialog()
         self.ui.mood_mode_var.set("recent")
         self.ui.mood_count_var.set(0)
-        with patch("app.messagebox.showinfo") as info:
+        with patch("qzonewatch.app.messagebox.showinfo") as info:
             self.assertFalse(self.ui.start_moods(self.ui._selected_friends()))
         info.assert_called_once()
         runner = Mock()
         runner.run.return_value = "completed"
         self.ui.mood_count_var.set(7)
-        with patch.dict(sys.modules, {"moods": types.SimpleNamespace(MoodQueue=lambda: runner)}):
-            with patch("app.messagebox.askyesno", return_value=True):
+        with patch.dict(sys.modules, {"qzonewatch.core.moods": types.SimpleNamespace(MoodQueue=lambda: runner)}):
+            with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
                 self.ui.start_moods(self.ui._selected_friends())
             self.finish()
         self.assertEqual([r["uin"] for r in runner.run.call_args.args[2]], ["56789"])
@@ -426,7 +426,7 @@ class DesktopTests(unittest.TestCase):
         self.ui.db.rows[0].update(status="正常开放", **dict.fromkeys(STATES, "开放"))
         self.ui._refresh()
         self.ui.friend_tree.selection_set("0")
-        with patch("app.messagebox.askyesno", return_value=True), patch("app.messagebox.showinfo") as info:
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True), patch("qzonewatch.app.messagebox.showinfo") as info:
             for _ in range(2):
                 self.ui.single_button.invoke()
                 self.finish()
@@ -440,7 +440,7 @@ class DesktopTests(unittest.TestCase):
         self.login()
         self.ui.db.rows[0].update(status="拒绝访问", **dict.fromkeys(STATES, "拒绝"))
         self.ui._refresh()
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             for _ in range(2):
                 self.ui.batch_button.invoke()
                 self.finish()
@@ -457,7 +457,7 @@ class DesktopTests(unittest.TestCase):
         class QuickEvent(threading.Event):
             def wait(self, timeout=None):
                 return self.is_set() if timeout == 5 else super().wait(timeout)
-        with patch("app.threading.Event", QuickEvent), patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.threading.Event", QuickEvent), patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.single_button.invoke()
             self.finish()
             self.ui.db.rows.reverse()
@@ -479,7 +479,7 @@ class DesktopTests(unittest.TestCase):
         self.ui.friend_tree.selection_set("0")
         self.ui.reciprocal_var.set(True)
         self.assertFalse(self.ui.single_button.instate(["disabled"]))
-        with patch("app.messagebox.askyesno", return_value=True) as ask:
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True) as ask:
             self.ui.single_button.invoke()
             self.finish()
         self.assertEqual(ask.call_count, 1)
@@ -490,10 +490,10 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.ui.reciprocal_var.get())
         self.client.probe.assert_not_called()
         self.client.friends.assert_not_called()
-        with patch("app.messagebox.askyesno", return_value=False):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=False):
             self.ui.single_button.invoke()
         self.client.probe.assert_not_called()
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.single_button.invoke()
             self.finish()
         self.client.probe.assert_called_once()
@@ -501,7 +501,7 @@ class DesktopTests(unittest.TestCase):
     def test_startup_detection_buttons_offer_login_without_visiting(self):
         for button in (self.ui.single_button, self.ui.batch_button):
             self.assertFalse(button.instate(["disabled"]))
-            with patch("app.messagebox.askyesno", return_value=False) as ask:
+            with patch("qzonewatch.app.messagebox.askyesno", return_value=False) as ask:
                 button.invoke()
             ask.assert_called_once()
             self.assertFalse(self.ui.busy)
@@ -515,7 +515,7 @@ class DesktopTests(unittest.TestCase):
         self.ui._refresh()
         self.ui.friend_tree.selection_set("0")
         self.ui.reciprocal_var.set(True)
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.single_button.invoke()
             self.finish()
         self.assertEqual(self.ui.account, "998877")
@@ -532,7 +532,7 @@ class DesktopTests(unittest.TestCase):
             stop.set()
             return dict.fromkeys(STATES, "开放")
         self.client.probe.side_effect = cancelled
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.single_button.invoke()
             self.finish()
             self.assertFalse(self.ui.single_button.instate(["disabled"]))
@@ -631,11 +631,11 @@ class DesktopTests(unittest.TestCase):
         self.ui.db.saved = [{"id": "12345:a", "uin": "12345", "text": "a"},
                             {"id": "912345:b", "uin": "912345", "text": "b"}]
         self.ui.filter_author("12345")
-        with patch("avatar_cache.cache_avatar", return_value=True) as cache:
-            with patch("app.messagebox.askyesno", return_value=False):
+        with patch("qzonewatch.core.avatar_cache.cache_avatar", return_value=True) as cache:
+            with patch("qzonewatch.app.messagebox.askyesno", return_value=False):
                 self.ui.cache_avatars()
             cache.assert_not_called()
-            with patch("app.messagebox.askyesno", return_value=True):
+            with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
                 self.ui.cache_avatars()
                 self.finish()
         cache.assert_called_once_with("12345", Path(self.tmp.name) / "123456", self.ui.stop)
@@ -664,10 +664,10 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("本机 QQ 授权成功", self.ui.status_var.get())
 
     def test_local_qq_authorization_unavailable_keeps_existing_login(self):
-        from local_auth import LocalLoginUnavailable
+        from qzonewatch.core.local_auth import LocalLoginUnavailable
         self.login()
         self.client.local_login.side_effect = LocalLoginUnavailable("未检测到本机已登录的 QQ")
-        with patch("app.messagebox.showinfo") as info:
+        with patch("qzonewatch.app.messagebox.showinfo") as info:
             self.ui.login_local()
             self.finish()
         info.assert_called_once()
@@ -707,7 +707,7 @@ class DesktopTests(unittest.TestCase):
         self.client.friends.assert_not_called()
 
     def test_restore_expired_and_network_failure_recover_buttons(self):
-        from provider import ProviderError, SessionExpired
+        from qzonewatch.core.provider import ProviderError, SessionExpired
         self.sessions.has.return_value = True
         self.sessions.restore.side_effect = ProviderError("private")
         self.ui.open_account("998877")
@@ -723,7 +723,7 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.ui.login_button.instate(["disabled"]))
 
     def test_restore_failure_preserves_other_account_and_only_forgets_target(self):
-        from provider import ProviderError, SessionExpired
+        from qzonewatch.core.provider import ProviderError, SessionExpired
         self.login()
         self.sessions.has.side_effect = lambda _data, account: account == "556677"
         self.sessions.restore.side_effect = [SessionExpired("private"), ProviderError("private")]
@@ -741,7 +741,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.sessions.forget.call_count, 1)
 
     def test_login_save_expiry_does_not_turn_success_into_expired_session(self):
-        from provider import SessionExpired
+        from qzonewatch.core.provider import SessionExpired
         self.login()
         self.client.login = Mock(return_value="556677")
         self.sessions.save.side_effect = SessionExpired("private")
@@ -794,7 +794,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_escape_without_active_task_keeps_timer_running(self):
         self.login()
-        with patch("app.messagebox.askyesno", return_value=True):
+        with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
             self.ui.timer_var.set(True)
             self.ui._toggle_timer()
         self.assertIsNotNone(self.ui._timer_id)
@@ -819,7 +819,7 @@ class DesktopTests(unittest.TestCase):
         before = Mock(wraps=self.ui.db.posts)
         self.ui.db.posts = before
         try:
-            with patch("app.messagebox.askyesno", return_value=True):
+            with patch("qzonewatch.app.messagebox.askyesno", return_value=True):
                 self.ui.probe(True)
             end = time.monotonic()+2
             while time.monotonic()<end and self.ui.friend_tree.set("0", "主页") != "拒绝":
@@ -844,7 +844,7 @@ class DesktopTests(unittest.TestCase):
         self.ui._refresh()
         self.ui.friend_tree.selection_set("1")
         operation = Mock(return_value="空间限制结果已记录")
-        with patch.dict(sys.modules, {"privacy":types.SimpleNamespace(reciprocate=operation)}):
+        with patch.dict(sys.modules, {"qzonewatch.core.privacy":types.SimpleNamespace(reciprocate=operation)}):
             with patch.object(self.ui,"_confirm_space_restrictions",return_value=True) as confirm:
                 self.ui.apply_restrictions()
                 self.finish()
@@ -860,7 +860,7 @@ class DesktopTests(unittest.TestCase):
         self.ui.db.rows.append({"uin":"56789", "name":"second", "star":False, **dict.fromkeys(STATES,"拒绝")})
         self.ui._refresh()
         operation = Mock(return_value="未执行，当前空间所有人可见，请先在QQ设置")
-        with patch.dict(sys.modules,{"privacy":types.SimpleNamespace(reciprocate=operation)}):
+        with patch.dict(sys.modules,{"qzonewatch.core.privacy":types.SimpleNamespace(reciprocate=operation)}):
             with patch.object(self.ui,"_confirm_space_restrictions",return_value=True):
                 self.ui.apply_restrictions()
                 self.finish()

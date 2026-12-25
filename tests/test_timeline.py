@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from timeline import Timeline
+from qzonewatch.desktop.timeline import Timeline
 
 
 def labels(parent):

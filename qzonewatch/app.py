@@ -13,10 +13,10 @@ from tkinter import ttk, messagebox, filedialog
 from typing import Callable
 
 from PIL import Image, ImageTk
-from timeline import Timeline
-from local_auth import LocalLoginUnavailable
+from qzonewatch.desktop.timeline import Timeline
+from qzonewatch.core.local_auth import LocalLoginUnavailable
 
-BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "QZoneWatch" / "data"
 STATES = ("主页", "说说", "留言板")
 RISK = "无痕请求边界：仅调用白名单数据接口，不打开对方主页、说说详情页或相册页。\n\n继续将读取当前账号可见的数据，是否开始？"
@@ -28,7 +28,7 @@ class App:
         self.root, self.data = root, Path(data)
         self.client_factory, self.archive_factory = client_factory, archive_factory
         if session_backend is None:
-            import session_store as session_backend
+            from qzonewatch.core import session_store as session_backend
         self.sessions = session_backend
         self._startup_id = None
         self._restriction_window = None
@@ -84,6 +84,13 @@ class App:
 
     def _style(self):
         self.root.title("QZoneWatch · 空间归档与访问记录")
+        _bundle_root = Path(sys._MEIPASS) if getattr(sys, "_MEIPASS", None) else Path(__file__).resolve().parents[1]
+        icon_ico = _bundle_root / "ui" / "icon.ico"
+        if icon_ico.is_file():
+            try:
+                self.root.iconbitmap(default=str(icon_ico))
+            except tk.TclError:
+                pass
         self.root.geometry("1220x810")
         self.root.minsize(1000, 680)
         self.root.configure(background="#f3f6fb")
@@ -276,7 +283,7 @@ class App:
         if not account.isdigit():
             return
         if self.archive_factory is None:
-            from archive import Archive
+            from qzonewatch.core.archive import Archive
             self.archive_factory = Archive
         same_account = account == self.account and self.db is not None
         self._close_mood_dialog()
@@ -467,7 +474,7 @@ class App:
         self.reciprocal_var.set(False)
         previous_account = self.account
         if self.client_factory is None:
-            from provider import Client
+            from qzonewatch.core.provider import Client
             self.client_factory = Client
         client = self.client_factory()
         save_session = bool(self.save_session_var.get())
@@ -488,7 +495,7 @@ class App:
         self.reciprocal_var.set(False)
         previous_account = self.account
         if self.client_factory is None:
-            from provider import Client
+            from qzonewatch.core.provider import Client
             self.client_factory = Client
         client = self.client_factory()
         save_session = bool(self.save_session_var.get())
@@ -530,7 +537,7 @@ class App:
             self.status_var.set("当前账号没有保存的登录状态，请扫码登录")
             return
         if self.client_factory is None:
-            from provider import Client
+            from qzonewatch.core.provider import Client
             self.client_factory = Client
         client = self.client_factory()
         self._restore_context = account
@@ -703,7 +710,7 @@ class App:
         if not self._confirm_space_restrictions(rows) or self.busy or account != self.account or not self._online():
             return
         def work(stop):
-            from privacy import reciprocate
+            from qzonewatch.core.privacy import reciprocate
             count = 0
             for row in rows:
                 if stop.is_set():
@@ -803,7 +810,7 @@ class App:
                 return False
         if not messagebox.askyesno("开始无痕好友说说抓取", f"即将通过说说数据接口按顺序读取 {len(rows)} 位好友对当前账号可见的说说，不打开对方主页或详情页。\n\n是否开始？", default="no", parent=self._mood_window or self.root):
             return False
-        from moods import MoodQueue
+        from qzonewatch.core.moods import MoodQueue
         runner = self.mood_queue = MoodQueue()
         self._mood_paused = False
         client, db = self.client, self.db
@@ -1009,7 +1016,7 @@ class App:
             return
         if not messagebox.askyesno("缓存头像", f"将从腾讯头像服务读取当前结果中 {len(authors)} 位作者的公开头像并保存到本账号目录。是否开始？", default="no", parent=self.root):
             return
-        from avatar_cache import cache_avatar
+        from qzonewatch.core.avatar_cache import cache_avatar
         directory = self.data / self.account
         def work(stop):
             saved = failed = 0
@@ -1168,7 +1175,7 @@ class App:
             return
         path = filedialog.asksaveasfilename(parent=self.root, title="导出当前列表", defaultextension=".csv", filetypes=[("CSV（Excel 可打开）", "*.csv")], initialdir=str(self.db.export_dir()), initialfile=("好友权限", "动态归档", "变化历史")[index] + ".csv")
         if path:
-            from archive import export
+            from qzonewatch.core.archive import export
             try:
                 export(Path(path), rows)
                 self.db.remember_export(Path(path))
@@ -1201,6 +1208,14 @@ class App:
 
 
 def main():
+    if "--tk" not in sys.argv:
+        try:
+            from qzonewatch.desktop.webui_window import run as run_webui
+        except Exception:
+            run_webui = None
+        if run_webui is not None:
+            run_webui(debug="--debug" in sys.argv)
+            return
     root = tk.Tk()
     App(root)
     root.mainloop()

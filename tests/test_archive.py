@@ -5,7 +5,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from archive import Archive, MODULES, export
+from qzonewatch.core.archive import Archive, MODULES, export
 
 
 class ArchiveTests(unittest.TestCase):

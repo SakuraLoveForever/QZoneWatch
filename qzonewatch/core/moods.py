@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import time
 
-from provider import ProviderError, SessionExpired
+from qzonewatch.core.provider import ProviderError, SessionExpired
 
 
 class MoodQueue:
@@ -92,6 +92,12 @@ class MoodQueue:
                         request_num = min(20, limit - count) if limit else 20
                         try:
                             posts, more = client.mood_page(uin, position, request_num)
+                        except ProviderError as exc:
+                            # Single cooldown retry when Tencent WAF briefly returns HTTP 501.
+                            if "501" in str(exc) and not stop.is_set() and not stop.wait(3.0):
+                                posts, more = client.mood_page(uin, position, request_num)
+                            else:
+                                raise
                         finally:
                             earliest = time.monotonic() + self._delay
                         if stop.is_set():
@@ -162,7 +168,14 @@ class MoodQueue:
                     denied += 1
                     outcome = "无权限"
                     db.note(uin, "说说抓取遇到不可访问或封存内容，已保存部分保留")
-                except (ProviderError, ValueError, TypeError, OSError):
+                except ProviderError as exc:
+                    failed += 1
+                    outcome = "失败"
+                    reason = str(exc).strip()
+                    safe = reason and "http://" not in reason.lower() and "https://" not in reason.lower() and "cookie" not in reason.lower()
+                    detail = f"（{reason}）" if safe else ""
+                    db.note(uin, f"说说抓取未完成，接口或保存异常{detail}，已保存部分保留")
+                except (ValueError, TypeError, OSError):
                     failed += 1
                     outcome = "失败"
                     db.note(uin, "说说抓取未完成，接口或保存异常，已保存部分保留")

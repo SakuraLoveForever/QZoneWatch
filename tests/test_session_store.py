@@ -9,9 +9,9 @@ from unittest.mock import Mock, patch
 
 import requests
 
-from provider import Client, SessionExpired, ProviderError, Cancelled
-import session_store as store
-from test_provider import response
+from qzonewatch.core.provider import Client, SessionExpired, ProviderError, Cancelled
+from qzonewatch.core import session_store as store
+from tests.test_provider import response
 
 
 @unittest.skipUnless(os.name == "nt", "Windows DPAPI required")
@@ -184,7 +184,7 @@ class SessionStoreTests(unittest.TestCase):
     def test_atomic_failure_keeps_previous_encrypted_state(self):
         store.save(self.client(), self.data)
         old = store._path(self.data, "10001").read_bytes()
-        with patch("session_store.os.replace", side_effect=OSError("test")):
+        with patch("qzonewatch.core.session_store.os.replace", side_effect=OSError("test")):
             with self.assertRaises(OSError):
                 store.save(self.client(), self.data)
         self.assertEqual(old, store._path(self.data, "10001").read_bytes())

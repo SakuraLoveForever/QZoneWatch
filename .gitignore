@@ -18,6 +18,12 @@ accounts/
 cookies*
 *session*.json
 *.png
+!ui/icon.png
+!docs/previews/*.png
+avatars/
+*cookie*
+*token*
+*.key
 *.jpg
 *.mp4
 *.jsonl

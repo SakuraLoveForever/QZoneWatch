@@ -6,9 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from archive import Archive
-from moods import MoodQueue
-from provider import ProviderError, SessionExpired
+from qzonewatch.core.archive import Archive
+from qzonewatch.core.moods import MoodQueue
+from qzonewatch.core.provider import ProviderError, SessionExpired
 
 
 def post(identifier, uin="20001", **values):

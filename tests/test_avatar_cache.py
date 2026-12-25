@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 from PIL import Image
-from avatar_cache import cache_avatar, MAX_BYTES
+from qzonewatch.core.avatar_cache import cache_avatar, MAX_BYTES
 
 class AvatarCacheTests(unittest.TestCase):
     def setUp(self):
@@ -25,7 +25,7 @@ class AvatarCacheTests(unittest.TestCase):
         response.__exit__=Mock(return_value=False)
         return response
     def test_only_public_host_no_credentials_and_png_saved(self):
-        with patch('avatar_cache.requests.get',return_value=self.response()) as get:
+        with patch('qzonewatch.core.avatar_cache.requests.get',return_value=self.response()) as get:
             self.assertTrue(cache_avatar('12345',self.root,self.stop))
         args,kwargs=get.call_args
         self.assertEqual(args,('https://q1.qlogo.cn/g',))
@@ -35,7 +35,7 @@ class AvatarCacheTests(unittest.TestCase):
         with Image.open(self.root/'avatars'/'12345.png') as image:
             self.assertEqual(image.format,'PNG')
     def test_cancel_and_invalid_uin_do_not_request(self):
-        with patch('avatar_cache.requests.get') as get:
+        with patch('qzonewatch.core.avatar_cache.requests.get') as get:
             self.stop.set()
             self.assertFalse(cache_avatar('12345',self.root,self.stop))
             with self.assertRaises(ValueError):
@@ -47,7 +47,7 @@ class AvatarCacheTests(unittest.TestCase):
         existing=folder/'12345.png'
         existing.write_bytes(b'original')
         for reply in [self.response(status=302),self.response(b'x'*(MAX_BYTES+1)),self.response(b'not an image')]:
-            with patch('avatar_cache.requests.get',return_value=reply):
+            with patch('qzonewatch.core.avatar_cache.requests.get',return_value=reply):
                 with self.assertRaises((OSError,ValueError)):
                     cache_avatar('12345',self.root,self.stop)
             self.assertEqual(existing.read_bytes(),b'original')
@@ -58,7 +58,7 @@ class AvatarCacheTests(unittest.TestCase):
             self.stop.set()
             yield self.raw
         reply.iter_content.side_effect=chunks
-        with patch('avatar_cache.requests.get',return_value=reply):
+        with patch('qzonewatch.core.avatar_cache.requests.get',return_value=reply):
             self.assertFalse(cache_avatar('12345',self.root,self.stop))
         self.assertFalse((self.root/'avatars'/'12345.png').exists())
 

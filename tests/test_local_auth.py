@@ -3,9 +3,8 @@ from unittest.mock import Mock, patch
 
 import requests
 
-import local_auth
-import provider
-from local_auth import LocalLoginUnavailable, extract_callback_args, extract_json_array, normalize_accounts, select_account
+from qzonewatch.core import local_auth, provider
+from qzonewatch.core.local_auth import LocalLoginUnavailable, extract_callback_args, extract_json_array, normalize_accounts, select_account
 
 
 class Resp:
@@ -124,8 +123,8 @@ class ProviderLocalLoginTests(unittest.TestCase):
             client.session.cookies.set("p_skey", "p-value", domain=".qzone.qq.com")
             client.session.cookies.set("p_uin", "o10001", domain=".qzone.qq.com")
             return "p-value"
-        with patch("local_auth.LocalQQTransport", return_value=transport), \
-                patch("local_auth.exchange_clientkey", side_effect=exchange) as exchange_mock:
+        with patch("qzonewatch.core.local_auth.LocalQQTransport", return_value=transport), \
+                patch("qzonewatch.core.local_auth.exchange_clientkey", side_effect=exchange) as exchange_mock:
             account = client.local_login(Mock(is_set=Mock(return_value=False)), preferred_uin="10001")
         self.assertEqual(account, "10001")
         self.assertEqual(client.uin, "10001")
@@ -147,7 +146,7 @@ class ProviderLocalLoginTests(unittest.TestCase):
         client._get = Mock(side_effect=get)
         transport = Mock()
         transport.discover.side_effect = LocalLoginUnavailable("未检测到本机已登录的 QQ")
-        with patch("local_auth.LocalQQTransport", return_value=transport):
+        with patch("qzonewatch.core.local_auth.LocalQQTransport", return_value=transport):
             with self.assertRaises(LocalLoginUnavailable):
                 client.local_login(Mock(is_set=Mock(return_value=False)))
         transport.close.assert_called_once()

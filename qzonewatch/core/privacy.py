@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 import time
 
-from provider import SessionExpired
-from traceless import TracelessViolation, assert_traceless
+from qzonewatch.core.provider import ProviderError, SessionExpired
+from qzonewatch.core.traceless import TracelessViolation, assert_traceless
 
 
 READ_ENDPOINT = "base.qzone.qq.com/cgi-bin/buddy/cgi_get_black"
@@ -33,9 +33,11 @@ def _entry_is_public(client, account):
     comments only. It uses nonzero modes for restricted or private access.
     """
     reply = client._query(ENTRY_ENDPOINT, {"uin": account, "ver": "1", "fupdate": "1", "rd": str(time.time())})
-    if (not isinstance(reply, dict) or type(reply.get("code")) is not int or reply["code"] != 0
-            or ("subcode" in reply and (type(reply["subcode"]) is not int or reply["subcode"] != 0))):
-        raise ValueError("空间访问范围接口未成功")
+    if not isinstance(reply, dict) or type(reply.get("code")) is not int or reply["code"] != 0:
+        code = reply.get("code") if isinstance(reply, dict) else None
+        raise ValueError(f"空间访问范围接口未成功，code={code}")
+    if "subcode" in reply and (type(reply["subcode"]) is not int or reply["subcode"] != 0):
+        raise ValueError(f"空间访问范围接口未成功，subcode={reply.get('subcode')}")
     data = reply.get("data")
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
@@ -81,14 +83,15 @@ def _blacklist(client, account):
     return result
 
 
-def reciprocate(client, uin, states, stop):
+def reciprocate(client, uin, states, stop, required_modules=MODULES):
     """Return an audit message, or empty string when the input is ineligible.
 
     The caller must obtain confirmation for the concrete owner and target list.
     Supplied results are used without visiting the target again.
     Only adding a restriction is supported. No automatic removal is performed.
     """
-    if not isinstance(states, dict) or any(states.get(k) != "拒绝" for k in MODULES):
+    required = tuple(m for m in MODULES if m in (required_modules or ()))
+    if not required or not isinstance(states, dict) or any(states.get(k) != "拒绝" for k in required):
         return ""
     account = client.uin
     if not _valid_uin(account) or not _valid_uin(uin) or account == uin:
@@ -100,6 +103,8 @@ def reciprocate(client, uin, states, stop):
             return "未执行对等限制，当前空间为所有人可见，限制名单仅限制评论回复；请先在 QQ 调整谁能看我的空间"
     except (SessionExpired, TracelessViolation):
         raise
+    except (ValueError, ProviderError) as exc:
+        return f"未执行对等限制，未能确认本人空间的访问范围（{exc}）"
     except Exception:
         return "未执行对等限制，未能确认本人空间的访问范围"
     if stop.is_set():
@@ -110,6 +115,8 @@ def reciprocate(client, uin, states, stop):
         before = _blacklist(client, account)
     except (SessionExpired, TracelessViolation):
         raise
+    except (ValueError, ProviderError) as exc:
+        return f"未执行对等限制，未能完整读取本人空间禁访名单（{exc}）"
     except Exception:
         return "未执行对等限制，未能完整读取本人空间禁访名单"
     if stop.is_set():

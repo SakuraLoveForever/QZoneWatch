@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-import timeline_media as media
+from qzonewatch.desktop import timeline_media as media
 
 
 class MediaTests(unittest.TestCase):
@@ -102,7 +102,7 @@ class MediaTests(unittest.TestCase):
         self.pump(lambda: all(f.done() for f in grid._futures) and "损坏" in grid.buttons[1].cget("text"))
         self.assertEqual(len(grid.entries), 2)
         self.assertEqual(grid.entries[0][1], "unknown")
-        with patch("timeline_media.os.startfile") as start:
+        with patch("qzonewatch.desktop.timeline_media.os.startfile") as start:
             grid.open_item(0)
             self.root.update()
         start.assert_not_called()
@@ -120,7 +120,7 @@ class MediaTests(unittest.TestCase):
         video.write_bytes(b"\x00\x00\x00\x18ftypmp42"+b"\x00"*100)
         grid = self.grid([video])
         self.assertEqual(grid.entries[0][1], "video")
-        with patch("timeline_media.os.startfile") as start:
+        with patch("qzonewatch.desktop.timeline_media.os.startfile") as start:
             grid.open_item(0)
             self.pump(lambda: start.called)
             opened = Path(start.call_args.args[0])
@@ -147,7 +147,7 @@ class MediaTests(unittest.TestCase):
         child=next(item for item in extra.winfo_children() if isinstance(item,media.MediaGrid))
         self.grids.append(child)
         self.assertEqual(child.entries,[(video,"video")])
-        with patch("timeline_media.os.startfile") as start:
+        with patch("qzonewatch.desktop.timeline_media.os.startfile") as start:
             child.open_item(0)
             self.pump(lambda:start.called)
         pair=self.grid(paths[:2])
@@ -185,7 +185,7 @@ class MediaTests(unittest.TestCase):
         viewer=grid.open_item(0)
         self.pump(lambda:viewer.photo is not None)
         source=viewer._source
-        with patch("timeline_media._load_image",side_effect=AssertionError("resize must use decoded source")):
+        with patch("qzonewatch.desktop.timeline_media._load_image",side_effect=AssertionError("resize must use decoded source")):
             for geometry in ("360x300","1200x850","400x340"):
                 viewer.geometry(geometry)
                 self.root.update()

@@ -6,9 +6,8 @@ from unittest.mock import Mock, patch
 
 import requests
 
-import privacy
-import provider
-from traceless import TracelessViolation, assert_traceless, is_traceless, traceless_reason
+from qzonewatch.core import privacy, provider
+from qzonewatch.core.traceless import TracelessViolation, assert_traceless, is_traceless, traceless_reason
 
 OWN = "10001"
 TARGET = "20002"
@@ -123,7 +122,7 @@ class TracelessTests(unittest.TestCase):
         session = requests.Session()
         client = provider.Client(session)
         client.uin = OWN
-        with tempfile.TemporaryDirectory() as tmp, patch("provider.requests.get") as get:
+        with tempfile.TemporaryDirectory() as tmp, patch("qzonewatch.core.provider.requests.get") as get:
             with self.assertRaises(TracelessViolation):
                 client.download(f"https://user.qzone.qq.com/{TARGET}", Path(tmp) / "home")
             get.assert_not_called()

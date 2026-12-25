@@ -20,7 +20,7 @@ from urllib3.connectionpool import HTTPSConnectionPool
 from urllib3.exceptions import InsecureRequestWarning
 from urllib3.poolmanager import PoolManager, pool_classes_by_scheme
 
-from traceless import assert_traceless, LOCAL_LOGIN_HOST
+from qzonewatch.core.traceless import assert_traceless, LOCAL_LOGIN_HOST
 
 warnings.filterwarnings("ignore", category=InsecureRequestWarning)
 

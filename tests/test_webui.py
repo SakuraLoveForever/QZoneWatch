@@ -1,0 +1,439 @@
+"""Automated tests for the PyWebView Obsidian Telemetry backend and local asset server."""
+from __future__ import annotations
+
+import io
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import urlopen
+
+from PIL import Image
+
+from qzonewatch.core.archive import Archive
+from qzonewatch.core.local_auth import LocalLoginUnavailable
+from qzonewatch.desktop.webui_backend import STATES, WebUIBackend
+from qzonewatch.desktop.webui_server import CSP_HEADER, LocalAssetServer
+
+
+def _make_png_bytes(color=(82, 139, 255), size=(32, 32)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class FakeSessions:
+    def __init__(self):
+        self.saved: set[str] = set()
+        self.last = ""
+
+    def save(self, client, data):
+        acc = str(getattr(client, "uin", "998877"))
+        self.saved.add(acc)
+        self.last = acc
+
+    def has(self, data, account):
+        return str(account) in self.saved
+
+    def last_account(self, data):
+        return self.last
+
+    def restore(self, client, data, account, stop):
+        if str(account) not in self.saved:
+            raise ValueError("missing")
+        client.uin = str(account)
+        return str(account)
+
+    def forget(self, data, account):
+        self.saved.discard(str(account))
+        if self.last == str(account):
+            self.last = ""
+
+
+class FakeClient:
+    def __init__(self, uin="998877"):
+        self.uin = uin
+        self.friends = Mock(return_value={"10001": "林知夏", "10002": "陈默"})
+        self.probe = Mock(side_effect=lambda u, stop=None: {s: ("拒绝" if u == "10002" else "开放") for s in STATES})
+        self.feed = Mock(return_value=[{
+            "id": "feed1",
+            "uin": "10001",
+            "name": "林知夏",
+            "time": "2026-12-25 20:00:00",
+            "text": "冬夜的雪落下来了",
+            "likes": {"count": 3, "items": [{"name": "陈默"}]},
+            "comments": [{"name": "苏砚", "text": "很好看", "time": "2026-12-25 20:10:00",
+                          "replies": [{"name": "林知夏", "text": "谢谢", "time": "2026-12-25 20:12:00"}]}],
+            "media": [],
+        }])
+        self.download = Mock()
+        self.mood_page = Mock(return_value=([
+            {"id": "m1", "uin": "10001", "name": "林知夏", "time": "2026-12-25 18:00:00", "text": "说说第一条", "media": []}
+        ], False))
+        self.local_login = Mock(return_value=uin)
+
+    def login(self, show_qr, stop):
+        show_qr(_make_png_bytes())
+        return self.uin
+
+
+def _wait_idle(backend: WebUIBackend, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not backend.busy:
+            return
+        time.sleep(0.02)
+    raise AssertionError("Backend remained busy past timeout")
+
+
+class LocalAssetServerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.account_dir = self.root / "998877"
+        (self.account_dir / "avatars").mkdir(parents=True)
+        (self.account_dir / "media" / "10001").mkdir(parents=True)
+        self.avatar_path = self.account_dir / "avatars" / "10001.png"
+        self.avatar_path.write_bytes(_make_png_bytes())
+        self.img_path = self.account_dir / "media" / "10001" / "photo.png"
+        self.img_path.write_bytes(_make_png_bytes((20, 180, 120)))
+        self.txt_path = self.account_dir / "media" / "10001" / "secret.txt"
+        self.txt_path.write_text("not an image", encoding="utf-8")
+        self.outside_img = self.root / "outside.png"
+        self.outside_img.write_bytes(_make_png_bytes())
+
+        self.server = LocalAssetServer(data_dir=self.root)
+        self.base = self.server.start()
+
+    def tearDown(self):
+        self.server.stop()
+        self.tmp.cleanup()
+
+    def test_static_ui_served_with_strict_csp(self):
+        with urlopen(f"{self.base}/") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Security-Policy"), CSP_HEADER)
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            body = resp.read().decode("utf-8")
+            self.assertIn("QZoneWatch", body)
+
+        with urlopen(f"{self.base}/obsidian.css") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("--bg-canvas", resp.read().decode("utf-8"))
+
+        with urlopen(f"{self.base}/icon.svg") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/svg+xml; charset=utf-8")
+            self.assertIn("<svg", resp.read().decode("utf-8"))
+
+        with urlopen(f"{self.base}/icon.png") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+            self.assertTrue(resp.read().startswith(b"\x89PNG"))
+
+        with urlopen(f"{self.base}/favicon.ico") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/x-icon")
+            self.assertTrue(resp.read().startswith(b"\x00\x00\x01\x00"))
+
+    def test_local_media_requires_valid_token_and_blocks_traversal(self):
+        # Missing token -> 403
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(f"{self.base}/local/avatar?account=998877&uin=10001")
+        self.assertEqual(ctx.exception.code, 403)
+        ctx.exception.close()
+
+        # Valid token & avatar -> 200 PNG
+        url = f"{self.base}/local/avatar?token={quote(self.server.token)}&account=998877&uin=10001"
+        with urlopen(url) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+            self.assertTrue(resp.read().startswith(b"\x89PNG"))
+
+        # Valid token & local media image -> 200 PNG
+        murl = f"{self.base}/local/media?token={quote(self.server.token)}&account=998877&file={quote(str(self.img_path))}"
+        with urlopen(murl) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+
+        # Non-image file -> 404
+        turl = f"{self.base}/local/media?token={quote(self.server.token)}&account=998877&file={quote(str(self.txt_path))}"
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(turl)
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+
+        # File outside account directory -> 404
+        ourl = f"{self.base}/local/media?token={quote(self.server.token)}&account=998877&file={quote(str(self.outside_img))}"
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(ourl)
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+
+
+class WebUIBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.sessions = FakeSessions()
+        self.events_emitted: list[tuple[str, object]] = []
+        self.client = FakeClient()
+        self.backend = WebUIBackend(
+            data=self.root,
+            client_factory=lambda: self.client,
+            archive_factory=Archive,
+            session_backend=self.sessions,
+            emit=lambda t, p: self.events_emitted.append((t, p)),
+            media_token="tok123",
+        )
+
+    def tearDown(self):
+        self.backend.shutdown()
+        self.tmp.cleanup()
+
+    def test_qr_login_emits_base64_and_opens_account(self):
+        res = self.backend.login_qr()
+        self.assertTrue(res["ok"])
+        _wait_idle(self.backend)
+        qr_events = [p for t, p in self.events_emitted if t == "qr"]
+        self.assertEqual(len(qr_events), 1)
+        self.assertTrue(qr_events[0]["data_uri"].startswith("data:image/png;base64,"))
+        self.assertEqual(self.backend.account, "998877")
+        self.assertTrue(self.backend._online())
+        self.assertTrue(self.sessions.has(self.root, "998877"))
+
+    def test_local_login_unavailable_reports_notice(self):
+        self.client.local_login.side_effect = LocalLoginUnavailable("未检测到本机在线 QQ")
+        res = self.backend.login_local()
+        self.assertTrue(res["ok"])
+        _wait_idle(self.backend)
+        notices = [p for t, p in self.events_emitted if t == "notice"]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("未检测到本机在线 QQ", notices[0]["message"])
+
+    def test_sync_probe_star_restrict_archive_moods_and_export(self):
+        # Local login
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+
+        # Sync friends
+        self.assertTrue(self.backend.sync_friends()["ok"])
+        _wait_idle(self.backend)
+        st = self.backend.get_state()
+        self.assertEqual(st["stats"]["friends"], 2)
+
+        # Probe both friends (patch stop.wait to avoid 5s sleep)
+        with patch.object(threading.Event, "wait", return_value=False):
+            self.assertTrue(self.backend.probe_friends(["10001", "10002"], delay=5)["ok"])
+            _wait_idle(self.backend)
+        st = self.backend.get_state()
+        self.assertEqual(st["stats"]["restricted"], 1)
+        self.assertEqual(st["stats"]["accessible"], 1)
+        acc = self.backend.get_state(kpi_filter="accessible")
+        self.assertEqual([f["uin"] for f in acc["friends"]], ["10001"])
+
+        # Star toggle + filter
+        self.assertTrue(self.backend.toggle_star(["10001"])["ok"])
+        starred = self.backend.get_state(only_star=True)
+        self.assertEqual([f["uin"] for f in starred["friends"]], ["10001"])
+
+        # Restriction candidates should only include 3-denied friend 10002
+        cand = self.backend.get_restriction_candidates(["10001", "10002"])
+        self.assertTrue(cand["ok"])
+        self.assertEqual([c["uin"] for c in cand["candidates"]], ["10002"])
+
+        with patch("qzonewatch.core.privacy.reciprocate", return_value="已加入本人空间限制名单"):
+            self.assertTrue(self.backend.apply_restrictions(["10002"])["ok"])
+            _wait_idle(self.backend)
+        self.assertTrue(any("限制名单" in e["event"] for e in self.backend.get_state()["events"]))
+
+        # Archive personal center feed
+        self.assertTrue(self.backend.archive_now(pages=1, media=False)["ok"])
+        _wait_idle(self.backend)
+        st = self.backend.get_state()
+        self.assertEqual(st["posts_total"], 1)
+        self.assertEqual(st["posts"][0]["like_count"], 3)
+        self.assertEqual(len(st["posts"][0]["comments"]), 2)
+        self.assertEqual(st["posts"][0]["comments"][1]["depth"], 1)
+
+        # Friend moods crawl
+        self.assertTrue(self.backend.start_moods(["10001"], mode="all", media=False)["ok"])
+        _wait_idle(self.backend)
+        self.assertEqual(self.backend.get_state()["posts_total"], 2)
+
+        # Export CSV via injected save dialog
+        export_file = self.root / "out.csv"
+        self.backend.set_save_dialog(lambda title, d, fn: str(export_file))
+        exp = self.backend.export_csv(tab="friends")
+        self.assertTrue(exp["ok"])
+        self.assertTrue(export_file.is_file())
+        self.assertIn("林知夏", export_file.read_text(encoding="utf-8-sig"))
+
+        # Forget session clears online state and DPAPI store
+        self.assertTrue(self.backend.forget_session()["ok"])
+        self.assertFalse(self.backend._online())
+        self.assertFalse(self.sessions.has(self.root, "998877"))
+
+    def test_concurrent_probe_runs_in_parallel_with_telemetry(self):
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        many = {str(20000 + i): f"好友{i}" for i in range(8)}
+        self.client.friends.return_value = many
+        self.assertTrue(self.backend.sync_friends()["ok"])
+        _wait_idle(self.backend)
+
+        active = 0
+        peak = 0
+        lock = threading.Lock()
+
+        def slow_probe(uin, stop=None, parallel=False):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.06)
+            with lock:
+                active -= 1
+            return {s: "开放" for s in STATES}
+
+        self.client.probe = slow_probe
+        self.events_emitted.clear()
+        with patch.object(threading.Event, "wait", return_value=False):
+            started = time.monotonic()
+            self.assertTrue(self.backend.probe_friends(list(many), delay=0.3, concurrency=3)["ok"])
+            _wait_idle(self.backend)
+            elapsed = time.monotonic() - started
+
+        self.assertGreaterEqual(peak, 2)
+        self.assertLess(elapsed, 2.0)
+        det_events = [p for t, p in self.events_emitted if t == "detection"]
+        self.assertEqual(len(det_events), 8)
+        self.assertEqual(det_events[-1]["percent"], 100)
+        self.assertIn("speed", det_events[-1])
+
+    def test_provider_parallel_probe_executes_three_modules_concurrently(self):
+        from qzonewatch.core import provider
+        client = provider.Client()
+        client.uin = "998877"
+        client.session.cookies.set("p_skey", "testkey")
+
+        def slow_home(uin):
+            time.sleep(0.08)
+            return "开放"
+
+        def slow_query(endpoint, params):
+            time.sleep(0.08)
+            if "msglist" in endpoint:
+                return {"code": 0, "msglist": [], "usrinfo": {"msgnum": 0}}
+            return {"code": 0, "data": {"commentList": []}}
+
+        client.home = slow_home
+        client._query = slow_query
+        started = time.monotonic()
+        result = client.probe("20002", parallel=True)
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(result, {"主页": "开放", "说说": "空", "留言板": "空"})
+        # 3 x 0.08s in parallel should finish well under 0.20s
+        self.assertLess(elapsed, 0.20)
+
+    def test_probe_with_auto_restrict_applies_to_three_denied_friends_only(self):
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        self.assertTrue(self.backend.sync_friends()["ok"])
+        _wait_idle(self.backend)
+
+        with patch.object(threading.Event, "wait", return_value=False), \
+                patch("qzonewatch.core.privacy.reciprocate", return_value="已核实对方进入本人空间限制名单") as rec:
+            self.assertTrue(self.backend.probe_friends(["10001", "10002"], delay=0.3, concurrency=2, auto_restrict=True)["ok"])
+            _wait_idle(self.backend)
+
+        rec.assert_called_once()
+        self.assertEqual(rec.call_args.args[1], "10002")
+        self.assertIn("自动反制", self.backend.status_text)
+        self.assertTrue(any("限制名单" in e["event"] and e["uin"] == "10002" for e in self.backend.get_state()["events"]))
+
+    def test_probe_rate_limit_fuse_aborts_and_preserves_existing_states(self):
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        many = {str(30000 + i): f"测试{i}" for i in range(6)}
+        self.client.friends.return_value = many
+        self.assertTrue(self.backend.sync_friends()["ok"])
+        _wait_idle(self.backend)
+        # Seed existing known denial for 30000
+        self.backend.db.record("30000", {s: "拒绝" for s in STATES})
+
+        self.client.probe = Mock(return_value={s: "未知" for s in STATES})
+        with patch.object(threading.Event, "wait", return_value=False):
+            self.assertTrue(self.backend.probe_friends(list(many), delay=0.3, concurrency=1)["ok"])
+            _wait_idle(self.backend)
+
+        self.assertIn("限流保护中止", self.backend.status_text)
+        # 30000 must still retain its previously known "拒绝" status instead of being overwritten by rate-limit unknowns
+        f0 = next(f for f in self.backend.get_state()["friends"] if f["uin"] == "30000")
+        self.assertEqual(f0["status"], "拒绝访问")
+
+    def test_custom_restrict_rules_default_and_persistence(self):
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        self.assertTrue(self.backend.sync_friends()["ok"])
+        _wait_idle(self.backend)
+
+        # Default rule is ["主页", "说说"]
+        self.assertEqual(self.backend.get_restrict_rules()["rules"], ["主页", "说说"])
+        # Friend 10002 has 主页=拒绝, 说说=拒绝, 留言板=未知 -> eligible under default rule!
+        self.backend.db.record("10002", {"主页": "拒绝", "说说": "拒绝", "留言板": "未知"})
+        cand = self.backend.get_restriction_candidates(["10001", "10002"])
+        self.assertEqual([c["uin"] for c in cand["candidates"]], ["10002"])
+        self.assertEqual(cand["rules"], ["主页", "说说"])
+
+        # Reject empty rule
+        self.assertFalse(self.backend.set_restrict_rules([])["ok"])
+
+        # Switch rule to require all 3 -> persists across Archive reopen & excludes 10002
+        self.assertEqual(self.backend.set_restrict_rules(["主页", "说说", "留言板"])["rules"], ["主页", "说说", "留言板"])
+        cand_strict = self.backend.get_restriction_candidates(["10001", "10002"])
+        self.assertEqual(cand_strict["candidates"], [])
+
+        reopened = Archive(self.root, "998877")
+        try:
+            self.assertEqual(reopened.restrict_rules(), ["主页", "说说", "留言板"])
+        finally:
+            reopened.close()
+
+    def test_archive_posts_and_authors_prefer_friend_remarks(self):
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        self.assertTrue(self.backend.sync_friends()["ok"])
+        _wait_idle(self.backend)
+        # Post payload carries QQ nickname "浅忆", while friend list remark for 10001 is "林知夏"
+        self.backend.db.save({
+            "id": "p_nick",
+            "uin": "10001",
+            "name": "浅忆",
+            "time": "2026-12-26 03:10:00",
+            "text": "测试动态",
+            "likes": {"count": 1, "items": [{"uin": "10002", "name": "原昵称"}]},
+            "comments": [{"uin": "10002", "name": "原昵称", "text": "赞", "time": "2026-12-26 03:11:00"}],
+        })
+        st = self.backend.get_state()
+        post = st["posts"][0]
+        self.assertEqual(post["name"], "林知夏")
+        self.assertEqual(post["nickname"], "浅忆")
+        self.assertEqual(post["like_names"], ["陈默"])
+        self.assertEqual(post["comments"][0]["name"], "陈默")
+        author_choice = next(c for c in st["author_choices"] if c["uin"] == "10001")
+        self.assertEqual(author_choice["name"], "林知夏")
+        # Searching by friend remark matches the post too (both globally and with author_uin selected)
+        found = self.backend.get_state(query="林知夏")
+        self.assertEqual(found["posts_total"], 1)
+        found_scoped = self.backend.get_state(query="林知夏", author_uin="10001")
+        self.assertEqual(found_scoped["posts_total"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

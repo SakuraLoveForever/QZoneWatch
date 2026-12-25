@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 from pathlib import Path
 
-from timeline_media import MediaGrid, avatar_photo
+from qzonewatch.desktop.timeline_media import MediaGrid, avatar_photo
 
 
 BG = "#f3f6fb"

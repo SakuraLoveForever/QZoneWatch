@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import requests
 from PIL import Image
 
-import provider
+from qzonewatch.core import provider
 
 
 def response(body="", status=200, headers=None):
@@ -51,6 +51,9 @@ class ProviderTests(unittest.TestCase):
         client.home = Mock(return_value="开放")
         client._query = Mock(side_effect=[{"code": 0, "msglist": [], "usrinfo": {"msgnum": 5}}, {"code": 0, "data": {"commentList": []}}])
         self.assertEqual(client.probe("20002"), {"主页": "开放", "说说": "未知", "留言板": "空"})
+        # Real QZone often returns msglist: null with msgnum/total == 0 for 0-post friends
+        client._query = Mock(side_effect=[{"code": 0, "msglist": None, "total": 0}, {"code": 0, "data": {"commentList": []}}])
+        self.assertEqual(client.probe("20002"), {"主页": "开放", "说说": "空", "留言板": "空"})
         client._query = Mock(side_effect=provider.ProviderError("network"))
         states = client.probe("20002")
         self.assertEqual(states["说说"], "未知")
@@ -212,6 +215,8 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(client.session.get.call_args.args[0], provider.BASE + "taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6")
         params = client.session.get.call_args.kwargs["params"]
         self.assertEqual((params["uin"], params["sort"], params["pos"], params["num"]), ("20002", "0", "0", "2"))
+        self.assertNotIn("cgi_host", params)
+        self.assertNotIn("Origin", client.session.get.call_args.kwargs["headers"])
         client.session.post.assert_not_called()
 
     def test_mood_page_logical_pagination_counts_hidden_slots(self):
@@ -266,7 +271,7 @@ class ProviderTests(unittest.TestCase):
         client = self.client()
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "media.bin"
-            with patch("provider.requests.get", return_value=response(status=302, headers={"Location": "http://127.0.0.1/private"})) as get:
+            with patch("qzonewatch.core.provider.requests.get", return_value=response(status=302, headers={"Location": "http://127.0.0.1/private"})) as get:
                 with self.assertRaises(provider.ProviderError):
                     client.download("https://a.qpic.cn/a.jpg", path)
                 self.assertEqual(get.call_count, 1)
@@ -280,7 +285,7 @@ class ProviderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "media.bin"
             path.write_bytes(b"original")
-            with patch("provider.requests.get", return_value=response(status=200, headers={"Content-Length": str(provider.MAX_MEDIA + 1)})):
+            with patch("qzonewatch.core.provider.requests.get", return_value=response(status=200, headers={"Content-Length": str(provider.MAX_MEDIA + 1)})):
                 with self.assertRaises(provider.ProviderError):
                     client.download("https://a.qpic.cn/a.jpg", path)
             self.assertEqual(path.read_bytes(), b"original")
@@ -293,6 +298,42 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(provider.Cancelled):
             client.login(Mock(), stop)
         client._get.assert_not_called()
+
+    def test_legacy_privacy_read_endpoints_strip_global_skey_cookie(self):
+        client = self.client()
+        client.session.cookies.set("skey", "@global_bad_skey", domain=".qq.com")
+        client.session.cookies.set("p_skey", "domain_good_pskey", domain=".qzone.qq.com")
+        captured = []
+
+        def fake_get(url, **kwargs):
+            captured.append((url, kwargs.get("headers", {})))
+            return response('{"code":0,"data":{"items":[]}}')
+
+        client._get = fake_get
+        client._query("base.qzone.qq.com/cgi-bin/right/get_entryright.cgi", {"uin": "10001"})
+        client._query("base.qzone.qq.com/cgi-bin/buddy/cgi_get_black", {"uin": "10001"})
+        self.assertEqual(len(captured), 2)
+        for _, headers in captured:
+            self.assertIn("p_skey=domain_good_pskey", headers.get("Cookie", ""))
+            self.assertNotIn("; skey=", headers.get("Cookie", ""))
+            self.assertEqual(headers.get("Referer"), "https://user.qzone.qq.com/10001")
+
+    def test_legacy_qzone_js_literal_parser_handles_real_cgi_quirks_and_rejects_code(self):
+        # Unquoted keys, trailing commas, single quotes, comments, try/catch wrapper
+        sample = "/* ok */ try { _Callback({code:0, subcode:0, data:{items:[{'uin':10001, flag:131073,}],},}); } catch(e){}"
+        parsed = provider._parse_qzone_js(sample)
+        self.assertEqual(parsed["code"], 0)
+        self.assertEqual(parsed["data"]["items"][0]["flag"], 131073)
+
+        # HTML script callback wrapper
+        html_sample = '<html><script>frameElement.callback({"code":0,"data":{"items":[{"uin":10001,"flag":131073}]}});</script></html>'
+        parsed_html = provider._parse_qzone_js(html_sample)
+        self.assertEqual(parsed_html["data"]["items"][0]["flag"], 131073)
+
+        # Still rejects code execution / trailing statements / HTML without callback
+        for bad in ('_Callback({"code":0}); alert(1)', '__import__("os")', '<html><body>login</body></html>', ''):
+            with self.assertRaises(provider.ProviderError):
+                provider._parse_qzone_js(bad)
 
     def test_nested_feed_errors_and_risk_messages(self):
         self.assertEqual(provider._api_status({"code": 0, "data": {"main": {"code": -4009, "message": "操作失败，请稍后再试"}}}), "未知")
