@@ -76,7 +76,8 @@ class Archive:
                 CREATE TABLE IF NOT EXISTS friends(
                     uin TEXT PRIMARY KEY, name TEXT NOT NULL, star INTEGER NOT NULL DEFAULT 0,
                     active INTEGER NOT NULL DEFAULT 1, states TEXT NOT NULL DEFAULT '{}',
-                    baseline TEXT NOT NULL DEFAULT '{}', time TEXT NOT NULL DEFAULT '');
+                    baseline TEXT NOT NULL DEFAULT '{}', time TEXT NOT NULL DEFAULT '',
+                    group_name TEXT NOT NULL DEFAULT '');
                 CREATE TABLE IF NOT EXISTS posts(
                     uin TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL,
                     PRIMARY KEY(uin,id));
@@ -88,6 +89,9 @@ class Archive:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL,
                     uin TEXT NOT NULL, name TEXT NOT NULL, event TEXT NOT NULL);
             """)
+            cols = {r["name"] for r in self._db.execute("PRAGMA table_info(friends)")}
+            if "group_name" not in cols:
+                self._db.execute("ALTER TABLE friends ADD COLUMN group_name TEXT NOT NULL DEFAULT ''")
 
     def close(self):
         with self._lock:
@@ -97,17 +101,26 @@ class Archive:
         self._db.execute("INSERT INTO events(time,uin,name,event) VALUES(?,?,?,?)",
                          (_now(), uin, name, event))
 
-    def sync(self, friends: dict[str, str]):
+    def sync(self, friends: dict[str, str], groups: Mapping[str, str] | None = None):
         if not isinstance(friends, Mapping) or not friends:
             raise ValueError("好友名单为空，未更新已有名单，请检查登录和接口返回")
         snapshot = {_qq(k): str(v) for k, v in friends.items()}
+        group_map = {_qq(k): str(v or "").strip() for k, v in groups.items()} if isinstance(groups, Mapping) else None
         with self._lock, self._db:
             initialized = self._db.execute("SELECT value FROM meta WHERE key='synced'").fetchone()
             old = {r["uin"]: r for r in self._db.execute("SELECT * FROM friends WHERE active=1")}
             for uin, name in snapshot.items():
                 existing = self._db.execute("SELECT active FROM friends WHERE uin=?", (uin,)).fetchone()
-                self._db.execute("INSERT INTO friends(uin,name) VALUES(?,?) ON CONFLICT(uin) "
-                                 "DO UPDATE SET name=excluded.name,active=1", (uin, name))
+                if group_map is not None:
+                    gname = group_map.get(uin, "")
+                    self._db.execute(
+                        "INSERT INTO friends(uin,name,group_name) VALUES(?,?,?) ON CONFLICT(uin) "
+                        "DO UPDATE SET name=excluded.name,group_name=excluded.group_name,active=1",
+                        (uin, name, gname),
+                    )
+                else:
+                    self._db.execute("INSERT INTO friends(uin,name) VALUES(?,?) ON CONFLICT(uin) "
+                                     "DO UPDATE SET name=excluded.name,active=1", (uin, name))
                 if initialized and uin not in old:
                     self._event(uin, name, "重新出现在好友名单中" if existing else "新出现在好友名单中")
             for uin in old.keys() - snapshot.keys():
@@ -283,8 +296,10 @@ class Archive:
                 item.pop("baseline")
                 item.update({k: states.get(k, "未检测") for k in MODULES})
                 item["star"] = bool(item["star"])
+                item["group_name"] = str(item.get("group_name") or "")
                 item["status"] = _status(states)
-                if str(query).casefold() in (item["uin"] + " " + item["name"] + " " + item["status"]).casefold():
+                haystack = item["uin"] + " " + item["name"] + " " + item["group_name"] + " " + item["status"]
+                if str(query).casefold() in haystack.casefold():
                     result.append(item)
             return result
 

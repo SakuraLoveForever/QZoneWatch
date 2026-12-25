@@ -283,12 +283,14 @@ class WebUIBackend:
         only_star: bool = False,
         only_archived: bool = False,
         kpi_filter: str = "all",
+        group_filter: str = "",
         author_uin: str = "",
         page: int = 1,
         page_size: int = 10,
         include_posts: bool = True,
     ) -> dict:
         query = str(query or "").strip()
+        group_filter = str(group_filter or "").strip()
         author_uin = str(author_uin or "").strip()
         if author_uin and not author_uin.isdigit():
             author_uin = ""
@@ -297,6 +299,19 @@ class WebUIBackend:
 
         all_friends = self.db.friends("") if self.db else []
         remark_by_uin = {str(r["uin"]): str(r["name"]) for r in all_friends if r.get("name")}
+        group_counts: dict[str, int] = {}
+        ungrouped_count = 0
+        for row in all_friends:
+            gname = str(row.get("group_name") or "").strip()
+            if gname:
+                group_counts[gname] = group_counts.get(gname, 0) + 1
+            else:
+                ungrouped_count += 1
+        group_choices: list[dict] = [{"value": "", "label": "全部分组", "count": len(all_friends)}]
+        for gname, cnt in sorted(group_counts.items(), key=lambda pair: (-pair[1], pair[0])):
+            group_choices.append({"value": gname, "label": gname, "count": cnt})
+        if ungrouped_count and group_counts:
+            group_choices.append({"value": "__ungrouped__", "label": "未分组", "count": ungrouped_count})
         all_posts = self.db.posts() if (self.db and include_posts) else []
         if include_posts:
             activity: dict[str, tuple[int, str]] = {}
@@ -312,6 +327,10 @@ class WebUIBackend:
         friends_filtered = self.db.friends(query) if self.db else []
         if only_star:
             friends_filtered = [r for r in friends_filtered if r.get("star")]
+        if group_filter == "__ungrouped__":
+            friends_filtered = [r for r in friends_filtered if not str(r.get("group_name") or "").strip()]
+        elif group_filter:
+            friends_filtered = [r for r in friends_filtered if str(r.get("group_name") or "").strip() == group_filter]
         if kpi_filter == "accessible":
             friends_filtered = [r for r in friends_filtered if all(r.get(s) in ("开放", "空") for s in STATES)]
         elif kpi_filter == "restricted":
@@ -423,6 +442,7 @@ class WebUIBackend:
         return {
             "accounts": self._accounts(),
             "account": self.account,
+            "account_avatar_url": self._avatar_url(self.account) if self.account else "",
             "online": self._online(),
             "has_saved_session": has_session,
             "save_session": self.save_session,
@@ -440,6 +460,7 @@ class WebUIBackend:
             },
             "stats": stats,
             "restrict_rules": list(rules),
+            "group_choices": group_choices,
             "friends": enriched_friends,
             "posts": posts_payload,
             "posts_total": total_posts,
@@ -476,12 +497,14 @@ class WebUIBackend:
         page: int = 1,
         page_size: int = 10,
         only_archived: bool = False,
+        group_filter: str = "",
     ) -> dict:
         return self._build_state(
             query=query,
             only_star=bool(only_star),
             only_archived=bool(only_archived),
             kpi_filter=str(kpi_filter or "all"),
+            group_filter=str(group_filter or ""),
             author_uin=str(author_uin or ""),
             page=int(page or 1),
             page_size=int(page_size or 10),
@@ -873,7 +896,11 @@ class WebUIBackend:
             friends = client.friends()
             if stop.is_set():
                 return "已停止"
-            db.sync(friends)
+            groups = getattr(client, "friend_groups", None)
+            db.sync(friends, groups=groups)
+            group_count = len({v for v in (groups or {}).values() if v})
+            if group_count:
+                return f"好友名单已更新 · 共 {len(friends)} 位好友，{group_count} 个分组"
             return f"好友名单已更新 · 共 {len(friends)} 位好友"
 
         return {"ok": self._start("正在更新好友名单", work)}
@@ -1320,30 +1347,65 @@ class WebUIBackend:
         self._timer_enabled = False
         self._timer_stop.set()
 
-    def cache_avatars(self, uins: list[str]) -> dict:
+    def cache_avatars(self, uins: list[str] | None = None, force: bool = False) -> dict:
         if self.busy or not self.db or not self.account:
-            return {"ok": False, "error": "当前无法缓存头像"}
-        authors = list(dict.fromkeys(str(u) for u in (uins or []) if str(u).isdigit()))
+            return {"ok": False, "error": "当前无法提取头像"}
+        raw_uins = [self.account] + [str(u) for u in (uins or [])]
+        if not uins:
+            raw_uins.extend(str(r["uin"]) for r in self.db.friends(""))
+        authors = list(dict.fromkeys(u for u in raw_uins if u.isdigit()))
         if not authors:
-            return {"ok": False, "error": "当前列表没有可缓存的作者"}
+            return {"ok": False, "error": "当前列表没有可提取的头像"}
         from qzonewatch.core.avatar_cache import cache_avatar
         directory = self.data / self.account
+        force_refresh = bool(force)
 
         def work(stop):
-            saved = failed = 0
-            for index, uin in enumerate(authors, 1):
-                if stop.is_set():
-                    break
-                self._set_status(f"无凭据缓存公开头像 · {index}/{len(authors)}")
-                try:
-                    saved += bool(cache_avatar(uin, directory, stop))
-                except Exception:
-                    failed += 1
-                if index < len(authors) and stop.wait(0.3):
-                    break
-            return f"头像缓存结束 · 已保存 {saved} 个，失败 {failed} 个"
+            pending: list[str] = []
+            skipped = 0
+            for uin in authors:
+                existing = _local(directory / "avatars" / f"{uin}.png", directory)
+                if not force_refresh and existing is not None and _kind(existing) == "image":
+                    skipped += 1
+                else:
+                    pending.append(uin)
+            if not pending:
+                return f"头像已是最新 · 本地已有 {skipped} 个头像"
 
-        return {"ok": self._start("正在缓存好友公开头像", work)}
+            saved = failed = done_count = 0
+            total = len(pending)
+            lock = threading.Lock()
+            workers = min(4, total)
+
+            def fetch_one(target_uin: str) -> bool:
+                if stop.is_set():
+                    return False
+                return bool(cache_avatar(target_uin, directory, stop))
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                future_map = {pool.submit(fetch_one, u): u for u in pending}
+                for fut in as_completed(future_map):
+                    if stop.is_set():
+                        break
+                    ok = False
+                    try:
+                        ok = bool(fut.result())
+                    except Exception:
+                        ok = False
+                    with lock:
+                        done_count += 1
+                        if ok:
+                            saved += 1
+                        else:
+                            failed += 1
+                        pct = int(done_count * 100 / total)
+                        self._set_status(f"无凭据提取公开头像 · {done_count}/{total}（已保存 {saved}）")
+                        self._emit("detection", {"percent": pct})
+                        if done_count % 8 == 0 or done_count == total:
+                            self._emit("refresh", {"full": False})
+            return f"头像提取完成 · 新增 {saved} 个，已有 {skipped} 个，失败 {failed} 个"
+
+        return {"ok": self._start("正在提取本人与好友公开头像", work)}
 
     def cancel_task(self) -> dict:
         if not self.busy:
@@ -1379,7 +1441,7 @@ class WebUIBackend:
         return {"ok": False, "error": "找不到该动态的本地媒体文件"}
 
     def export_csv(self, tab: str = "friends", query: str = "", only_star: bool = False,
-                   kpi_filter: str = "all", author_uin: str = "") -> dict:
+                   kpi_filter: str = "all", author_uin: str = "", group_filter: str = "") -> dict:
         if not self.db:
             return {"ok": False, "error": "请先打开本地账号"}
         tab_map = {"friends": "好友权限", "posts": "动态归档", "events": "变化历史"}
@@ -1390,6 +1452,11 @@ class WebUIBackend:
             rows = self.db.friends(query)
             if only_star:
                 rows = [r for r in rows if r.get("star")]
+            group_filter = str(group_filter or "").strip()
+            if group_filter == "__ungrouped__":
+                rows = [r for r in rows if not str(r.get("group_name") or "").strip()]
+            elif group_filter:
+                rows = [r for r in rows if str(r.get("group_name") or "").strip() == group_filter]
             if kpi_filter == "accessible":
                 rows = [r for r in rows if all(r.get(s) in ("开放", "空") for s in STATES)]
             elif kpi_filter == "restricted":

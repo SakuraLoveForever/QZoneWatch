@@ -376,6 +376,9 @@
             <div class="view-title-group">
               <h1 class="view-title">好友与权限矩阵</h1>
               <span id="friends-filter-tag" class="badge badge-muted">显示全部</span>
+              <select id="group-filter-select" class="select-input group-select" aria-label="按好友分组筛选" title="按 QQ 好友分组/类别筛选">
+                <option value="">全部分组</option>
+              </select>
             </div>
             <div class="view-controls">
               <label class="chip-control">
@@ -405,6 +408,7 @@
                 <input type="number" id="input-probe-delay" class="mini-num mono" min="0.3" max="120" step="0.1" value="0.8" />
                 <span class="muted">秒</span>
               </label>
+              <button id="btn-cache-friend-avatars" class="btn btn-secondary btn-sm" type="button" title="无凭据批量提取本人与当前列表好友的公开 QQ 头像">提取头像</button>
               <button id="btn-mood-list" class="btn btn-secondary btn-sm" type="button">抓列表说说</button>
               <button id="btn-probe-all" class="btn btn-primary btn-sm" type="button">检测当前列表</button>
               <button id="btn-restrict-batch" class="btn btn-danger-solid btn-sm hidden" type="button">一键对等反制</button>
@@ -420,7 +424,7 @@
                     <tr>
                       <th class="col-check"><input type="checkbox" id="chk-select-all" aria-label="全选当前列表" /></th>
                       <th class="col-star">关注</th>
-                      <th>好友备注 / QQ 号</th>
+                      <th>好友备注 / QQ 号 / 分组</th>
                       <th class="text-center">主页</th>
                       <th class="text-center">说说</th>
                       <th class="text-center">留言板</th>

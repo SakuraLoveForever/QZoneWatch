@@ -504,6 +504,61 @@ class WebUIBackendTests(unittest.TestCase):
         notices = [p.get("message", "") for t, p in self.events_emitted if t == "notice"]
         self.assertTrue(any("失效" in m for m in notices), notices)
 
+    def test_friend_groups_sync_filter_and_avatar_extraction(self):
+        from qzonewatch.core import provider
+
+        # Verify provider.Client.friends() parses gpnames + groupid
+        real_client = provider.Client()
+        real_client.uin = "998877"
+        real_client._query = Mock(return_value={
+            "code": 0,
+            "data": {
+                "gpnames": [{"gpid": 0, "gpname": "我的好友"}, {"gpid": 2, "gpname": "大学同学"}],
+                "items_list": [
+                    {"uin": 10001, "remark": "林知夏", "groupid": 2},
+                    {"uin": 10002, "remark": "陈默", "groupid": 0},
+                ],
+            },
+        })
+        parsed = real_client.friends()
+        self.assertEqual(parsed, {"10001": "林知夏", "10002": "陈默"})
+        self.assertEqual(real_client.friend_groups, {"10001": "大学同学", "10002": "我的好友"})
+
+        # Sync via backend with groups
+        self.client.friend_groups = {"10001": "大学同学", "10002": "我的好友"}
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        self.assertTrue(self.backend.sync_friends()["ok"])
+        _wait_idle(self.backend)
+
+        st_all = self.backend.get_state()
+        group_values = [g["value"] for g in st_all["group_choices"]]
+        self.assertEqual(group_values[0], "")
+        self.assertIn("大学同学", group_values)
+        self.assertIn("我的好友", group_values)
+
+        # Filter by group
+        st_uni = self.backend.get_state(group_filter="大学同学")
+        self.assertEqual([f["uin"] for f in st_uni["friends"]], ["10001"])
+        self.assertEqual(st_uni["friends"][0]["group_name"], "大学同学")
+
+        # Extract avatars includes own account + friends & populates avatar URLs
+        def fake_cache(uin, acc_dir, stop):
+            target = Path(acc_dir) / "avatars" / f"{uin}.png"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(_make_png_bytes())
+            return True
+
+        with patch("qzonewatch.core.avatar_cache.cache_avatar", side_effect=fake_cache) as mock_cache:
+            self.assertTrue(self.backend.cache_avatars(["10001", "10002"])["ok"])
+            _wait_idle(self.backend)
+            cached_uins = {call.args[0] for call in mock_cache.call_args_list}
+            self.assertEqual(cached_uins, {"998877", "10001", "10002"})
+
+        st_after = self.backend.get_state()
+        self.assertIn("/local/avatar?", st_after["account_avatar_url"])
+        self.assertTrue(all("/local/avatar?" in f["avatar_url"] for f in st_after["friends"]))
+
 
 if __name__ == "__main__":
     unittest.main()

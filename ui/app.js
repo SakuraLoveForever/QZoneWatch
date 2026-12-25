@@ -12,6 +12,7 @@
     view: 'friends',
     postMode: 'timeline',
     kpiFilter: 'all',
+    groupFilter: '',
     onlyStar: false,
     onlyArchived: false,
     query: '',
@@ -133,7 +134,8 @@
         ui.authorUin,
         ui.page,
         ui.pageSize,
-        ui.onlyArchived
+        ui.onlyArchived,
+        ui.groupFilter
       );
       applyState(data);
     } catch (err) {
@@ -208,6 +210,7 @@
       ui.selectedUins.clear();
       ui.inspectedUin = '';
       ui.authorUin = '';
+      ui.groupFilter = '';
       ui.page = 1;
     }
 
@@ -240,7 +243,14 @@
       const all = accounts.includes(st.account) || !st.account ? accounts : [st.account, ...accounts];
       sel.innerHTML = all.map((acc) => `<option value="${escapeHtml(acc)}" ${acc === st.account ? 'selected' : ''}>${escapeHtml(acc)}</option>`).join('');
     }
-    $('account-avatar').textContent = st.account ? st.account.slice(-2) : 'Q';
+    const accAvatar = $('account-avatar');
+    if (st.account_avatar_url) {
+      accAvatar.innerHTML = `<img src="${escapeHtml(st.account_avatar_url)}" alt="" />`;
+      accAvatar.title = `QQ ${st.account}`;
+    } else {
+      accAvatar.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+      accAvatar.title = st.account ? `QQ ${st.account}（点「提取头像」可显示真实头像）` : '未加载账号';
+    }
 
     const badge = $('online-badge');
     if (st.online) {
@@ -322,6 +332,19 @@
       rulesBtn.textContent = `规则：${formatRuleLabel(rules)}`;
     }
 
+    const groupSel = $('group-filter-select');
+    if (groupSel) {
+      const choices = st.group_choices || [{ value: '', label: '全部分组', count: st.stats.friends || 0 }];
+      const validValues = new Set(choices.map((c) => c.value));
+      if (ui.groupFilter && !validValues.has(ui.groupFilter)) {
+        ui.groupFilter = '';
+      }
+      groupSel.innerHTML = choices.map((c) => {
+        const text = `${c.label} (${c.count})`;
+        return `<option value="${escapeHtml(c.value)}" ${c.value === ui.groupFilter ? 'selected' : ''}>${escapeHtml(text)}</option>`;
+      }).join('');
+    }
+
     if (isRestricted) {
       let label = `存在明确拒绝 · 符合规则可反制 ${eligibleCount} 人`;
       if (partialCount > 0) label += ` / 其他拒绝 ${partialCount} 人`;
@@ -388,7 +411,10 @@
               ${avatarHtml(f.name, f.uin, f.avatar_url)}
               <div style="min-width:0;">
                 <div class="friend-name">${escapeHtml(f.name)}</div>
-                <div class="friend-uin mono">${escapeHtml(f.uin)}</div>
+                <div class="friend-sub-row">
+                  <span class="friend-uin mono">${escapeHtml(f.uin)}</span>
+                  ${f.group_name ? `<span class="group-pill" title="QQ 好友分组：${escapeHtml(f.group_name)}">${escapeHtml(f.group_name)}</span>` : ''}
+                </div>
               </div>
             </div>
           </td>
@@ -455,6 +481,7 @@
       <div class="inspector-note">${escapeHtml(noteText)}</div>
 
       <div class="kv-list">
+        <div class="kv-row"><span class="muted">所属分组</span><span>${f.group_name ? `<span class="group-pill">${escapeHtml(f.group_name)}</span>` : '<span class="muted">未分组（点「更新好友名单」同步）</span>'}</span></div>
         <div class="kv-row"><span class="muted">综合状态</span>${statusBadge(f.status)}</div>
         <div class="kv-row"><span class="muted">最近检测时间</span><span class="mono">${escapeHtml(f.time || '尚未检测')}</span></div>
         <div class="kv-row"><span class="muted">本地归档动态</span><span class="mono">${f.archived_posts} 条</span></div>
@@ -725,6 +752,8 @@
     if (removeAccBtn) removeAccBtn.disabled = st.busy || !st.account;
     $('btn-sync-friends').disabled = !onlineIdle;
     $('btn-probe-all').disabled = st.busy || !st.friends.length;
+    const friendAvatarBtn = $('btn-cache-friend-avatars');
+    if (friendAvatarBtn) friendAvatarBtn.disabled = st.busy || !st.account;
     $('btn-mood-list').disabled = !onlineIdle || !st.friends.length;
     $('chk-auto-restrict').disabled = st.busy;
     $('btn-restrict-rules').disabled = st.busy;
@@ -1055,7 +1084,7 @@
       if (!res.ok && res.error) showToast(res.error);
     });
     $('btn-export-csv').addEventListener('click', async () => {
-      const res = await api().export_csv(ui.view, ui.query, ui.onlyStar, ui.kpiFilter, ui.authorUin);
+      const res = await api().export_csv(ui.view, ui.query, ui.onlyStar, ui.kpiFilter, ui.authorUin, ui.groupFilter);
       if (res.ok) showToast(`已导出 ${res.count} 条记录为 CSV`);
       else if (!res.cancelled && res.error) showToast(res.error);
     });
@@ -1285,6 +1314,23 @@
       await refreshState();
     });
 
+    $('group-filter-select').addEventListener('change', (e) => {
+      ui.groupFilter = e.target.value;
+      refreshState();
+    });
+    $('btn-cache-friend-avatars').addEventListener('click', async () => {
+      if (!ui.state || !ui.state.account) return;
+      const uins = (ui.state.friends || []).map((f) => f.uin).filter(Boolean);
+      const countText = uins.length ? `本人及当前列表 ${uins.length} 位好友` : '本人账号';
+      const ok = await askConfirm(
+        '无凭据批量提取 QQ 头像',
+        `将从腾讯公开头像服务提取${countText}的头像并保存到本地（不携带 QQ 空间登录凭据，已有本地头像会自动跳过）。是否开始？`,
+        '开始提取'
+      );
+      if (!ok) return;
+      const res = await api().cache_avatars(uins);
+      if (!res.ok && res.error) showToast(res.error);
+    });
     $('btn-cache-avatars').addEventListener('click', async () => {
       if (!ui.state || !ui.state.author_choices) return;
       const uins = ui.state.author_choices.map((c) => c.uin).filter(Boolean);

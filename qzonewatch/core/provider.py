@@ -831,10 +831,34 @@ class Client:
         result = self._query("r.qzone.qq.com/cgi-bin/tfriend/friend_ship_manager.cgi", {"uin": self.uin, "do": "1", "fupdate": "1", "clean": "1", "format": "jsonp", "callback": "shine_Callback"})
         if _api_status(result) != "开放":
             raise ProviderError("好友名单接口未返回有效结果")
-        items = result.get("data", {}).get("items_list")
+        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        items = data.get("items_list")
         if not isinstance(items, list):
             raise ProviderError("好友名单格式发生变化，请稍后重试")
-        return {str(item["uin"]): str(item.get("remark") or item.get("name") or item["uin"]) for item in items if isinstance(item, dict) and str(item.get("uin", "")).isdigit()}
+
+        gp_map: dict[str, str] = {}
+        gpnames = data.get("gpnames")
+        if isinstance(gpnames, list):
+            for entry in gpnames:
+                if isinstance(entry, dict) and entry.get("gpid") is not None:
+                    gp_map[str(entry["gpid"])] = str(entry.get("gpname") or "").strip()
+        elif isinstance(gpnames, dict):
+            for k, v in gpnames.items():
+                gp_map[str(k)] = str(v or "").strip()
+
+        names: dict[str, str] = {}
+        groups: dict[str, str] = {}
+        for item in items:
+            if not isinstance(item, dict) or not str(item.get("uin", "")).isdigit():
+                continue
+            uin = str(item["uin"])
+            names[uin] = str(item.get("remark") or item.get("name") or uin)
+            group_name = str(item.get("gpname") or item.get("group_name") or "").strip()
+            if not group_name and item.get("groupid") is not None:
+                group_name = gp_map.get(str(item["groupid"]), "")
+            groups[uin] = group_name
+        self.friend_groups = groups
+        return names
 
     def home(self, uin: str) -> str:
         if not str(uin).isdigit():
