@@ -51,7 +51,7 @@ class MoodQueue:
                 self._condition.wait(min(0.1, remaining) if not self._paused and remaining > 0 else 0.1)
             return False
 
-    def run(self, client, db, rows, stop, report, limit=0, media=False, incremental=False):
+    def run(self, client, db, rows, stop, report, limit=0, media=False, incremental=False, progress=None):
         """Archive each selected friend, retaining complete pages before pause/skip.
 
         A successful run stores its newest non-pinned mood as an incremental
@@ -62,6 +62,7 @@ class MoodQueue:
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
             raise ValueError("每人条数须为非负整数，0 表示全部")
         rows = list(rows)
+        total_friends = len(rows)
         with self._condition:
             if self._running:
                 raise RuntimeError("说说抓取任务正在运行")
@@ -69,6 +70,64 @@ class MoodQueue:
             self._paused_skip = False
         completed = skipped = denied = failed = total = new = media_failed = 0
         earliest = 0.0
+
+        def resolve_item_target(uin: str, count: int) -> int:
+            totals = getattr(client, "last_mood_total", None)
+            known = totals.get(uin) if isinstance(totals, dict) else None
+            if isinstance(known, int) and known >= 0:
+                if limit > 0:
+                    return max(count, min(limit, known)) if known > 0 else limit
+                return max(count, known)
+            return limit if limit > 0 else 0
+
+        def emit_progress(
+            number: int,
+            uin: str,
+            name: str,
+            count: int,
+            item_target: int,
+            stage: str,
+            *,
+            media_done: int = 0,
+            media_total: int = 0,
+            finished_friend: bool = False,
+        ):
+            if progress is None:
+                return
+            if total_friends <= 0:
+                pct = 100
+            elif stage == "done":
+                pct = 100
+            else:
+                done_friends = max(0, number - (0 if finished_friend else 1))
+                if finished_friend:
+                    frac = 0.0
+                elif item_target > 0:
+                    frac = min(0.95, count / item_target)
+                elif count > 0:
+                    frac = min(0.85, count / (count + 20.0))
+                else:
+                    frac = 0.05 if stage == "fetching" else 0.0
+                pct = min(99, max(1, int(((done_friends + frac) / total_friends) * 100)))
+            progress({
+                "friend_index": number,
+                "friend_total": total_friends,
+                "uin": uin,
+                "name": name,
+                "item_done": count,
+                "item_target": item_target,
+                "media_done": media_done,
+                "media_total": media_total,
+                "stage": stage,
+                "total_saved": total,
+                "total_new": new,
+                "completed": completed,
+                "skipped": skipped,
+                "denied": denied,
+                "failed": failed,
+                "percent": pct,
+            })
+
         try:
             for number, row in enumerate(rows, 1):
                 if stop.is_set():
@@ -77,7 +136,10 @@ class MoodQueue:
                 name = str(row.get("name") or uin)
                 with self._condition:
                     self._skip = False
-                report(f"说说抓取 {number}/{len(rows)} · {name}（{uin}）· 从最新开始")
+                item_target = limit if limit > 0 else 0
+                count_label = f"0/{item_target} 条" if item_target > 0 else "从最新开始"
+                report(f"说说抓取 · 好友 {number}/{total_friends} · {name}（{uin}）· {count_label}")
+                emit_progress(number, uin, name, 0, item_target, "fetching")
                 boundary = db.mood_boundary(uin) if incremental else ""
                 newest = ""
                 seen = set()
@@ -107,6 +169,7 @@ class MoodQueue:
                             raise ProviderError("说说分页格式无效")
                         if not posts and more:
                             raise ProviderError("空页仍有后续内容，未标记抓取完成")
+                        item_target = resolve_item_target(uin, count)
                         added = 0
                         boundary_found = False
                         prepared = []
@@ -134,21 +197,35 @@ class MoodQueue:
                             count += 1
                             total += 1
                             added += 1
+                            item_target = resolve_item_target(uin, count)
+                            count_text = f"{count}/{item_target} 条" if item_target > 0 else f"已抓 {count} 条"
+                            report(f"说说抓取 · 好友 {number}/{total_friends} · {name} · {count_text} · 总新增 {new} 条")
+                            emit_progress(number, uin, name, count, item_target, "saving")
                         if media and not outcome:
                             def download(url, path):
                                 if not self._gate(stop):
                                     raise InterruptedError("任务已停止或跳过")
                                 return client.download(url, path)
-                            for post in prepared:
+                            media_total = len(prepared)
+                            for media_idx, post in enumerate(prepared, 1):
                                 if not self._gate(stop):
                                     outcome = "跳过" if self._skip else "停止"
                                     break
+                                if post.get("media"):
+                                    count_text = f"{count}/{item_target} 条" if item_target > 0 else f"已抓 {count} 条"
+                                    report(f"说说抓取 · 好友 {number}/{total_friends} · {name} · {count_text} · 媒体 {media_idx}/{media_total}")
+                                    emit_progress(
+                                        number, uin, name, count, item_target, "media",
+                                        media_done=media_idx, media_total=media_total,
+                                    )
                                 db.save(post, download)
                                 if not stop.is_set() and not self._skip:
                                     missing_media[post["id"]] = db.pending_media(uin, post["id"])
                         if stop.is_set():
                             outcome = "停止"
-                        report(f"说说抓取 {number}/{len(rows)} · {name} · 已保存 {count} 条 · 总新增 {new} 条")
+                        count_text = f"{count}/{item_target} 条" if item_target > 0 else f"已保存 {count} 条"
+                        report(f"说说抓取 · 好友 {number}/{total_friends} · {name} · {count_text} · 总新增 {new} 条")
+                        emit_progress(number, uin, name, count, item_target, "saving")
                         if outcome:
                             break
                         if self._skip:
@@ -191,10 +268,13 @@ class MoodQueue:
                         db.remember_mood_boundary(uin, newest)
                 elif outcome == "跳过":
                     skipped += 1
-                report(f"{name} · {outcome} · 已保存 {count} 条")
+                final_count = f"{count}/{item_target} 条" if item_target > 0 else f"{count} 条"
+                report(f"好友 {number}/{total_friends} · {name} · {outcome} · 已保存 {final_count}")
+                emit_progress(number, uin, name, count, item_target, "friend_done", finished_friend=True)
                 if stop.is_set():
                     break
             state = "已停止" if stop.is_set() else "抓取结束"
+            emit_progress(total_friends, "", "", 0, 0, "done", finished_friend=True)
             return f"{state} · 完成 {completed} 人，跳过 {skipped} 人，无权限 {denied} 人，失败 {failed} 人 · 保存 {total} 条，新增 {new} 条，媒体失败 {media_failed} 项"
         finally:
             with self._condition:

@@ -194,9 +194,17 @@
     } else if (type === 'mood_status') {
       $('mood-status-box').textContent = payload.text || '';
       updateMoodButtons(true, Boolean(payload.paused));
+    } else if (type === 'mood_progress') {
+      renderMoodProgress(payload);
     } else if (type === 'mood_done') {
       $('mood-status-box').textContent = payload.status || '抓取结束';
       updateMoodButtons(false, false);
+      const fill = $('mood-progress-fill');
+      const pct = $('mood-progress-pct');
+      if (fill && !$('mood-progress-panel').classList.contains('hidden')) {
+        fill.style.width = '100%';
+        if (pct) pct.textContent = '100%';
+      }
     }
   };
 
@@ -880,6 +888,38 @@
     if (!res.ok && res.error) showToast(res.error);
   }
 
+  function renderMoodProgress(info) {
+    const panel = $('mood-progress-panel');
+    if (!panel || !info) return;
+    panel.classList.remove('hidden');
+    const fIdx = info.friend_index || 0;
+    const fTotal = info.friend_total || 0;
+    const iDone = info.item_done || 0;
+    const iTarget = info.item_target || 0;
+    const pct = Math.max(0, Math.min(100, Number(info.percent || 0)));
+
+    const who = info.name ? ` · ${info.name}` : '';
+    $('mood-progress-friends').textContent = `好友 ${fIdx}/${fTotal}${who}`;
+    if (info.stage === 'done') {
+      $('mood-progress-items').textContent = `总保存 ${info.total_saved || 0} 条`;
+    } else if (iTarget > 0) {
+      $('mood-progress-items').textContent = `当前 ${iDone}/${iTarget} 条`;
+    } else {
+      $('mood-progress-items').textContent = `当前已抓 ${iDone} 条`;
+    }
+    $('mood-progress-pct').textContent = `${pct}%`;
+    $('mood-progress-fill').style.width = `${pct}%`;
+
+    const parts = [`累计保存 ${info.total_saved || 0} 条`, `新增 ${info.total_new || 0} 条`, `已完成 ${info.completed || 0}/${fTotal} 人`];
+    if (info.stage === 'media' && info.media_total > 0) {
+      parts.unshift(`下载媒体 ${info.media_done}/${info.media_total}`);
+    }
+    if (info.skipped) parts.push(`跳过 ${info.skipped}`);
+    if (info.denied) parts.push(`无权限 ${info.denied}`);
+    if (info.failed) parts.push(`失败 ${info.failed}`);
+    $('mood-progress-meta').textContent = parts.join(' · ');
+  }
+
   function openMoodDialog(rows) {
     if (!ui.state || !ui.state.online) {
       showToast('请先登录当前账号再抓取说说');
@@ -893,6 +933,11 @@
     ui.moodTargetRows = rows;
     const names = rows.slice(0, 3).map((r) => r.name || r.uin).join('、') + (rows.length > 3 ? '等' : '');
     $('mood-target-summary').textContent = `本轮 ${rows.length} 位好友 · ${names}`;
+    if (!ui.state.mood_running) {
+      $('mood-progress-panel').classList.add('hidden');
+      $('mood-progress-fill').style.width = '0%';
+      $('mood-progress-pct').textContent = '0%';
+    }
     $('chk-mood-media').checked = $('chk-save-media').checked;
     $('mood-status-box').textContent = '等待开始 · 每位好友独立分页，历史归档永久保留';
     updateMoodButtons(false, false);

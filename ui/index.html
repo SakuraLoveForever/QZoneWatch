@@ -664,6 +664,17 @@
     <div class="notice-banner compact">
       <span>无痕模式仅调用说说列表数据接口，不打开好友主页、详情页或相册页。暂停会等待当前页写入完成；下一人会保留当前已保存的说说。</span>
     </div>
+    <div class="mood-progress-panel hidden" id="mood-progress-panel">
+      <div class="mood-progress-head mono">
+        <span id="mood-progress-friends" class="mood-progress-main">好友 0/0</span>
+        <span id="mood-progress-items" class="mood-progress-items">当前 0 条</span>
+        <span id="mood-progress-pct" class="mood-progress-pct">0%</span>
+      </div>
+      <div class="mood-progress-track">
+        <div id="mood-progress-fill" class="mood-progress-fill"></div>
+      </div>
+      <div id="mood-progress-meta" class="mood-progress-meta mono">准备中…</div>
+    </div>
     <div class="mood-live-status mono" id="mood-status-box">等待开始 · 每位好友独立分页，历史归档永久保留</div>
     <div class="modal-footer-bar">
       <div class="modal-footer-btns">

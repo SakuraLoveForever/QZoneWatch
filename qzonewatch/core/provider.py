@@ -483,6 +483,7 @@ def _html_posts(markup):
 
 
 def _mood_text(item):
+    conlist_text = ""
     parts = item.get("conlist")
     if isinstance(parts, list) and parts:
         text = []
@@ -494,8 +495,11 @@ def _mood_text(item):
                 text.append("@" + str(part.get("nick") or part.get("name") or part["uin"]))
             else:
                 text.append(str(content or ""))
-        return "".join(text).strip()
-    return str(item.get("content") or item.get("con") or "").strip()
+        conlist_text = "".join(text).strip()
+    raw_text = str(item.get("content") or item.get("con") or "").strip()
+    if len(raw_text) > len(conlist_text):
+        return raw_text
+    return conlist_text or raw_text
 
 
 def _mood_media(item):
@@ -974,6 +978,12 @@ class Client:
         total = _count(owner.get("msgnum"))
         if total is None:
             total = _count(result.get("total"))
+        if total is not None:
+            totals = getattr(self, "last_mood_total", None)
+            if not isinstance(totals, dict):
+                totals = {}
+                self.last_mood_total = totals
+            totals[uin] = total
         records = result["msglist"]
         if records is None or records == []:
             if total is not None and total > pos:

@@ -1243,11 +1243,17 @@ class WebUIBackend:
             self._set_status(message)
             self._emit("mood_status", {"text": message, "paused": self._mood_paused})
 
+        def on_progress(info: dict):
+            self._emit("mood_progress", info)
+            if isinstance(info.get("percent"), int):
+                self._emit("detection", {"percent": info["percent"]})
+
         started = self._start(
             "正在抓取好友说说",
             lambda stop: runner.run(
                 client, db, selected, stop, report,
                 limit=limit_val, media=bool(media), incremental=(mode == "incremental"),
+                progress=on_progress,
             ),
         )
         if not started:

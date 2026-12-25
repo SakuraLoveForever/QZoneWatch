@@ -584,6 +584,37 @@ class WebUIBackendTests(unittest.TestCase):
         self.assertIn("/local/avatar?", st["account_avatar_url"])
         self.assertTrue(all("/local/avatar?" in f["avatar_url"] for f in st["friends"]))
 
+    def test_mood_progress_emits_structured_counters_and_prefers_longer_text(self):
+        from qzonewatch.core.provider import _mood_text
+
+        # When content is longer than conlist, prefer the fuller text from the same list payload
+        self.assertEqual(
+            _mood_text({"conlist": [{"con": "短摘要"}], "content": "这是列表接口里更完整的正文内容"}),
+            "这是列表接口里更完整的正文内容",
+        )
+
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        self.assertTrue(self.backend.sync_friends()["ok"])
+        _wait_idle(self.backend)
+
+        self.client.last_mood_total = {"10001": 10}
+        self.client.mood_page.side_effect = lambda uin, pos, num=20: ([
+            {"id": f"{uin}:m{i}", "uin": uin, "name": "林知夏", "time": f"2026-12-26 04:0{i}:00", "text": f"动态 {i}", "media": []}
+            for i in range(1, 6)
+        ], False)
+
+        self.events_emitted.clear()
+        self.assertTrue(self.backend.start_moods(["10001"], mode="recent", limit=10, media=False)["ok"])
+        _wait_idle(self.backend)
+
+        progress_events = [p for t, p in self.events_emitted if t == "mood_progress"]
+        self.assertTrue(progress_events)
+        saving_events = [p for p in progress_events if p.get("stage") == "saving"]
+        self.assertTrue(any(p["friend_index"] == 1 and p["friend_total"] == 1 and p["item_done"] == 5 and p["item_target"] == 10 for p in saving_events), saving_events)
+        self.assertEqual(progress_events[-1]["stage"], "done")
+        self.assertEqual(progress_events[-1]["percent"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()
