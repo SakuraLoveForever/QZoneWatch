@@ -1,4 +1,7 @@
 $ErrorActionPreference = 'Stop'
+# PyInstaller's hook discovery imports NumPy; avoid large OpenBLAS thread pools on low-memory hosts.
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
 Push-Location $PSScriptRoot
 try {
     python -m unittest discover

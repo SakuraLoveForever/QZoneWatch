@@ -248,9 +248,8 @@ class DesktopTests(unittest.TestCase):
             self.ui.timer_var.set(True)
             self.ui._toggle_timer()
         self.assertIsNotNone(self.ui._timer_id)
-        self.ui.cancel()
-        self.assertFalse(self.ui.timer_var.get())
-        self.assertIsNone(self.ui._timer_id)
+        self.ui.timer_var.set(False)
+        self.ui._cancel_timer()
 
     def test_offline_browsing_filter_star_and_resize(self):
         self.ui.open_account("123456")
@@ -419,19 +418,6 @@ class DesktopTests(unittest.TestCase):
         self.ui.post_tree.selection_set("0")
         self.ui.show_post()
         self.assertIn("当前正文可能不完整", self.ui.detail.get("1.0", "end"))
-
-    def test_mood_settings_prevent_scheduled_archive_race(self):
-        self.login()
-        self.ui.friend_tree.selection_set("0")
-        self.ui.open_mood_dialog()
-        self.ui.timer_var.set(True)
-        self.ui._timer_seconds = 60
-        self.ui._next_run = 0
-        self.ui._tick()
-        self.assertFalse(self.ui.busy)
-        self.client.feed.assert_not_called()
-        self.ui.timer_var.set(False)
-        self.ui._cancel_timer()
 
 
     def test_same_checked_friend_can_be_checked_twice_without_reselection(self):
@@ -710,6 +696,86 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("过期", self.ui.status_var.get())
         self.assertFalse(self.ui.login_button.instate(["disabled"]))
 
+    def test_restore_failure_preserves_other_account_and_only_forgets_target(self):
+        from provider import ProviderError, SessionExpired
+        self.login()
+        self.sessions.has.side_effect = lambda _data, account: account == "556677"
+        self.sessions.restore.side_effect = [SessionExpired("private"), ProviderError("private")]
+        self.ui.open_account("556677")
+        self.finish()
+        self.assertEqual(self.ui.online_account, "998877")
+        self.assertFalse(self.ui._online())
+        self.sessions.forget.assert_called_once_with(self.ui.data, "556677")
+        self.ui.open_account("998877")
+        self.assertTrue(self.ui._online())
+        self.ui.open_account("556677")
+        self.finish()
+        self.assertEqual(self.ui.online_account, "998877")
+        self.assertIn("暂时无法验证", self.ui.status_var.get())
+        self.assertEqual(self.sessions.forget.call_count, 1)
+
+    def test_login_save_expiry_does_not_turn_success_into_expired_session(self):
+        from provider import SessionExpired
+        self.login()
+        self.client.login = Mock(return_value="556677")
+        self.sessions.save.side_effect = SessionExpired("private")
+        self.ui.login()
+        self.finish()
+        self.assertEqual(self.ui.account, "556677")
+        self.assertTrue(self.ui._online())
+        self.assertEqual(self.sessions.save.call_count, 2)
+        self.sessions.forget.assert_not_called()
+        self.assertIn("保存失败", self.ui.status_var.get())
+
+    def test_login_opt_out_forget_failure_keeps_successful_sign_in(self):
+        self.client.login = Mock(return_value="556677")
+        self.ui.save_session_var.set(False)
+        self.sessions.forget.side_effect = OSError("disk")
+        self.ui.login()
+        self.finish()
+        self.assertEqual(self.ui.account, "556677")
+        self.assertTrue(self.ui._online())
+        self.sessions.save.assert_not_called()
+        self.assertIn("清除失败", self.ui.status_var.get())
+
+    def test_filtered_live_refresh_keeps_the_archived_post_count(self):
+        self.login()
+        self.ui.db.saved = [{"uin": "12345", "text": "kept", "time": "2026-01-02 03:04:05"}]
+        self.ui.search_var.set("不存在")
+        self.ui._refresh()
+        self.assertEqual(self.ui.friend_rows, [])
+        self.ui.db.record("12345", dict.fromkeys(STATES, "拒绝"))
+        self.ui.search_var.set("")
+        self.ui._refresh(detection_only=True)
+        self.assertEqual([row["uin"] for row in self.ui.friend_rows], ["12345"])
+        self.assertEqual(self.ui.friend_rows[0]["archived_posts"], 1)
+        self.assertEqual(self.ui.friend_rows[0]["last_post_time"], "2026-01-02 03:04:05")
+        self.assertEqual(self.ui.friend_tree.set("0", "archived_posts"), "1")
+
+    def test_idle_mood_dialog_does_not_block_scheduled_archive(self):
+        self.login()
+        self.ui.friend_tree.selection_set("0")
+        self.ui.open_mood_dialog()
+        self.ui.timer_var.set(True)
+        self.ui._timer_seconds = 60
+        self.ui._next_run = 0
+        self.ui._tick()
+        self.assertTrue(self.ui.busy)
+        self.client.feed.assert_called_once_with(0)
+        self.ui.timer_var.set(False)
+        self.ui._cancel_timer()
+        self.finish()
+
+    def test_escape_without_active_task_keeps_timer_running(self):
+        self.login()
+        with patch("app.messagebox.askyesno", return_value=True):
+            self.ui.timer_var.set(True)
+            self.ui._toggle_timer()
+        self.assertIsNotNone(self.ui._timer_id)
+        self.ui.cancel()
+        self.assertTrue(self.ui.timer_var.get())
+        self.assertIsNotNone(self.ui._timer_id)
+
     def test_live_batch_result_updates_before_next_friend_finishes(self):
         self.login()
         self.ui.db.rows.append({"uin":"56789", "name":"second", "star":False, **dict.fromkeys(STATES,"未知")})
@@ -730,7 +796,7 @@ class DesktopTests(unittest.TestCase):
             with patch("app.messagebox.askyesno", return_value=True):
                 self.ui.probe(True)
             end = time.monotonic()+2
-            while not self.ui.db.records and time.monotonic()<end:
+            while time.monotonic()<end and self.ui.friend_tree.set("0", "主页") != "拒绝":
                 self.root.update()
                 time.sleep(.01)
             self.root.update()

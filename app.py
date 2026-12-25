@@ -32,7 +32,6 @@ class App:
         self._startup_id = None
         self._restriction_window = None
         self._restore_context = None
-        self._auth_saved = False
         self.client = None
         self.db = None
         self.account = ""
@@ -55,6 +54,7 @@ class App:
         self._timeline_account = ""
         self._author_choices = {"全部好友": ""}
         self.friend_rows = []
+        self._activity_by_uin = {}
         self.post_rows = []
         self.event_rows = []
         self.account_var = tk.StringVar()
@@ -77,7 +77,8 @@ class App:
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.bind("<Escape>", lambda _: self.cancel())
         self.root.bind("<Control-f>", self._focus_search)
-        self._pump_id = self.root.after(80, self._pump)
+        # Drain worker updates promptly even while the next network request runs.
+        self._pump_id = self.root.after(10, self._pump)
         self._startup_id = self.root.after_idle(self._restore_last)
 
     def _style(self):
@@ -297,6 +298,18 @@ class App:
     def _online(self):
         return self.client is not None and bool(self.account) and self.online_account == self.account
 
+    def _install_client(self, client, account):
+        old = self.client
+        self.client = client
+        self.online_account = account
+        if old is not None and old is not client:
+            close = getattr(old, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
     def _controls(self):
         network_state = "normal" if self._online() and not self.busy else "disabled"
         for button in (self.sync_button, self.archive_button, self.timer_check, self.mood_selected_button, self.mood_list_button):
@@ -326,9 +339,11 @@ class App:
                     enable_options(child)
             enable_options(self._mood_options)
 
-    def _start(self, label, work, on_done=None):
+    def _start(self, label, work, on_done=None, *, task_account=None):
         if self.busy or self.closed:
             return False
+        if task_account is None:
+            task_account = self.account
         self.busy = True
         self.stop = threading.Event()
         stop = self.stop
@@ -344,7 +359,7 @@ class App:
             except Exception as exc:
                 # Exceptions may contain request URLs or cookies. Never display their text.
                 error = type(exc).__name__
-            self.messages.put(("done", (result, error, on_done, stop.is_set())))
+            self.messages.put(("done", (result, error, on_done, stop.is_set(), task_account)))
 
         threading.Thread(target=run, daemon=True, name="qzone-task").start()
         return True
@@ -365,24 +380,25 @@ class App:
                 elif kind == "qr":
                     self._show_qr(payload)
                 elif kind == "done":
-                    result, error, on_done, cancelled = payload
+                    result, error, on_done, cancelled, task_account = payload
                     self.busy = False
                     self.progress.stop()
                     self._hide_qr()
                     if cancelled:
                         self.status_var.set("任务已停止 · 已保存的结果保留")
-                    elif error:
-                        if error == "SessionExpired":
+                    elif error == "SessionExpired" and task_account:
+                        if self.online_account == task_account:
                             self.online_account = ""
                             self.timer_var.set(False)
                             self._cancel_timer()
-                            self.status_var.set("登录已过期，请重新扫码")
+                        self.status_var.set("登录已过期，请重新扫码")
+                        if self.account == task_account:
                             try:
-                                self.sessions.forget(self.data, self.account)
+                                self.sessions.forget(self.data, task_account)
                             except OSError:
                                 pass
-                        else:
-                            self.status_var.set(f"任务失败（{error}）· 本地已保存数据仍可浏览")
+                    elif error:
+                        self.status_var.set(f"任务失败（{error}）· 本地已保存数据仍可浏览")
                     elif on_done:
                         on_done(result)
                     else:
@@ -394,14 +410,15 @@ class App:
                             self.mood_status_var.set(self.status_var.get())
                             self.mood_pause_button.configure(text="暂停")
                     if self._restore_context is not None:
-                        if error and error != "SessionExpired" and not cancelled:
-                            self.online_account = ""
+                        if error and error != "SessionExpired" and not cancelled and self.account == self._restore_context:
+                            if self.online_account == self._restore_context:
+                                self.online_account = ""
                             self.status_var.set("保存的登录状态暂时无法验证 · 可重试恢复或重新扫码")
                         self._restore_context = None
                     self._refresh()
         except queue.Empty:
             pass
-        self._pump_id = self.root.after(80, self._pump)
+        self._pump_id = self.root.after(10, self._pump)
 
     def login(self):
         if self.busy:
@@ -413,37 +430,45 @@ class App:
             self.client_factory = Client
         client = self.client_factory()
 
-        self._auth_saved = False
         save_session = bool(self.save_session_var.get())
+        saved_state = {"saved": False, "cleared": False}
         def work(stop):
             account = client.login(lambda png: self.messages.put(("qr", png)), stop)
-            if not stop.is_set() and save_session:
-                try:
-                    self.sessions.save(client, self.data)
-                    self._auth_saved = True
-                except (OSError, ValueError):
-                    pass
-            if not stop.is_set() and not save_session:
-                self.sessions.forget(self.data, str(account))
+            if not stop.is_set():
+                if save_session:
+                    try:
+                        self.sessions.save(client, self.data)
+                    except Exception:
+                        pass
+                    else:
+                        saved_state["saved"] = True
+                else:
+                    try:
+                        self.sessions.forget(self.data, str(account))
+                    except Exception:
+                        pass
+                    else:
+                        saved_state["cleared"] = True
             return account
 
         def done(account):
             if not str(account).isdigit():
                 self.status_var.set("扫码未完成，请重试")
                 return
-            self.client = client
-            self.online_account = str(account)
+            self._install_client(client, str(account))
             self.open_account(str(account), restore=False)
             if previous_account == self.account:
                 self.status_var.set("登录成功 · 已保留筛选和选择，请再次点击检测并确认")
             else:
                 self.status_var.set("登录成功 · 请更新好友名单并重新选择检测对象")
             if save_session:
-                self.status_var.set(self.status_var.get() + (" · 登录状态已加密保存" if self._auth_saved else " · 登录状态保存失败，退出后需重新扫码"))
-            else:
+                self.status_var.set(self.status_var.get() + (" · 登录状态已加密保存" if saved_state["saved"] else " · 登录状态保存失败，退出后需重新扫码"))
+            elif saved_state["cleared"]:
                 self.status_var.set(self.status_var.get() + " · 本次未保存，已清除该账号旧登录状态")
+            else:
+                self.status_var.set(self.status_var.get() + " · 本次未保存，旧登录状态清除失败，请稍后手动处理")
 
-        self._start("等待扫码登录…", work, done)
+        self._start("等待扫码登录…", work, done, task_account="")
 
     def _restore_last(self):
         self._startup_id = None
@@ -474,7 +499,7 @@ class App:
             if str(restored) != account or self.account != account:
                 self.status_var.set("保存的账号与当前账号不符，请重新扫码")
                 return
-            self.client, self.online_account = client, account
+            self._install_client(client, account)
             self.status_var.set("已恢复保存的登录状态 · 可以检查或抓取")
         self._start("正在验证本人保存的登录状态…", work, done)
 
@@ -487,6 +512,8 @@ class App:
             self.status_var.set("登录状态清除失败，请检查本地文件权限")
             return
         self.cancel()
+        self.timer_var.set(False)
+        self._cancel_timer()
         self.online_account = ""
         if self.client is not None:
             close = getattr(self.client, "close", None)
@@ -672,7 +699,7 @@ class App:
         window.grab_set()
         self._mood_account = self.account
         window.protocol("WM_DELETE_WINDOW", self._close_mood_dialog)
-        window.bind("<Escape>", lambda _: self.cancel())
+        window.bind("<Escape>", lambda _: self.cancel() if self.busy else self._close_mood_dialog())
         body = ttk.Frame(window, padding=20)
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="按好友从新到旧抓取", font=("Microsoft YaHei UI", 16, "bold")).pack(anchor="w")
@@ -767,8 +794,11 @@ class App:
     def skip_moods(self):
         if self.mood_queue is None or not self.busy:
             return
-        self.mood_queue.skip()
-        text = "当前页保存后转下一人" + (" · 已暂停，点击继续后读取" if self._mood_paused else "")
+        accepted = self.mood_queue.skip()
+        if self._mood_paused and not accepted:
+            text = "已暂停，继续后将读取下一位好友"
+        else:
+            text = "当前页保存后转下一人" + (" · 已暂停，点击继续后读取" if self._mood_paused else "")
         self.mood_status_var.set(text)
         self.status_var.set(text)
 
@@ -841,7 +871,7 @@ class App:
         self._timer_id = None
         if self.closed or not self.timer_var.get():
             return
-        if time.monotonic() >= self._next_run and not self.busy and self._mood_window is None and self._restriction_window is None:
+        if time.monotonic() >= self._next_run and not self.busy and self._restriction_window is None:
             if not self._online():
                 self.timer_var.set(False)
                 return
@@ -855,12 +885,11 @@ class App:
             self._timer_id = None
 
     def cancel(self):
+        if not self.busy:
+            return
         self.stop.set()
-        self.timer_var.set(False)
-        self._cancel_timer()
         self._hide_qr()
-        if self.busy:
-            self.status_var.set("正在停止 · 等待当前请求结束…")
+        self.status_var.set("正在停止 · 等待当前请求结束…")
 
     def toggle_star(self):
         if not self.db or self.busy:
@@ -964,16 +993,19 @@ class App:
                        if same_account and str(old_focus).isdigit() and int(old_focus) < len(self.friend_rows) else "")
         old_x, old_y = self.friend_tree.xview()[0], self.friend_tree.yview()[0]
         previous_uins = [r["uin"] for r in self.friend_rows]
-        previous_activity = {r["uin"]: (r.get("archived_posts", 0), r.get("last_post_time", "")) for r in self.friend_rows}
         query = self.search_var.get().strip()
         self.friend_rows = self.db.friends(query) if self.db else []
         if self.only_star_var.get():
             self.friend_rows = [r for r in self.friend_rows if r.get("star")]
         all_posts = [] if detection_only else (self.db.posts() if self.db else [])
-        activity = previous_activity if detection_only else {}
-        for post in all_posts:
-            count, latest = activity.get(post.get("uin", ""), (0, ""))
-            activity[post.get("uin", "")] = (count + 1, max(latest, post.get("time", "")))
+        if detection_only:
+            activity = self._activity_by_uin
+        else:
+            activity = {}
+            for post in all_posts:
+                count, latest = activity.get(post.get("uin", ""), (0, ""))
+                activity[post.get("uin", "")] = (count + 1, max(latest, post.get("time", "")))
+            self._activity_by_uin = activity
         for row in self.friend_rows:
             row["archived_posts"], row["last_post_time"] = activity.get(row["uin"], (0, ""))
         if not detection_only:

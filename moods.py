@@ -11,6 +11,7 @@ class MoodQueue:
     def __init__(self, delay=2.0):
         self._condition = threading.Condition()
         self._paused = False
+        self._paused_skip = False
         self._skip = False
         self._running = False
         self._delay = max(0.0, float(delay))
@@ -23,13 +24,23 @@ class MoodQueue:
     def resume(self):
         with self._condition:
             self._paused = False
+            self._paused_skip = False
             self._condition.notify_all()
 
     def skip(self):
         with self._condition:
-            if self._running:
-                self._skip = True
-                self._condition.notify_all()
+            if not self._running:
+                return False
+            # A paused queue moves to the next friend without requesting it.
+            # Ignore repeated clicks until resume so they don't silently skip
+            # friends that were never visited.
+            if self._paused:
+                if self._paused_skip:
+                    return False
+                self._paused_skip = True
+            self._skip = True
+            self._condition.notify_all()
+            return True
 
     def _gate(self, stop, earliest=0.0):
         with self._condition:
@@ -55,6 +66,7 @@ class MoodQueue:
             if self._running:
                 raise RuntimeError("说说抓取任务正在运行")
             self._running = True
+            self._paused_skip = False
         completed = skipped = denied = failed = total = new = media_failed = 0
         earliest = 0.0
         try:

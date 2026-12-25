@@ -128,6 +128,35 @@ class MoodQueueTests(unittest.TestCase):
         self.assertFalse(self.worker.is_alive())
         self.assertEqual(len(self.db.posts()), 3)
 
+    def test_repeated_skip_while_paused_does_not_consume_next_friend(self):
+        self.rows.append({"uin": "20003", "name": "丙"})
+        first_saved, next_friend = threading.Event(), threading.Event()
+        def page(uin, pos, num):
+            if uin == "20001":
+                self.queue.pause()
+                return [post("p-" + uin, uin)], True
+            return [post("p-" + uin, uin)], False
+        self.client.mood_page.side_effect = page
+        def report(message):
+            self.messages.append(message)
+            if "已保存 1 条" in message:
+                first_saved.set()
+            if "乙（20002）" in message:
+                next_friend.set()
+        self.start(report)
+        self.assertTrue(first_saved.wait(2))
+        self.assertTrue(self.queue.skip())
+        self.assertTrue(next_friend.wait(2))
+        self.assertFalse(self.queue.skip())
+        time.sleep(.05)
+        self.assertEqual(self.client.mood_page.call_count, 1)
+        self.queue.resume()
+        self.worker.join(3)
+        self.assertEqual(self.errors, [])
+        self.assertEqual([call.args[0] for call in self.client.mood_page.call_args_list],
+                         ["20001", "20002", "20003"])
+        self.assertIn("跳过 1 人", self.result[0])
+
     def test_stop_while_paused_does_not_start_request(self):
         self.queue.pause()
         self.start()
