@@ -18,7 +18,7 @@ from timeline import Timeline
 BASE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "QZoneWatch" / "data"
 STATES = ("主页", "说说", "留言板")
-RISK = "这些请求可能留下空间访客或动态浏览记录。当前无法保证无痕，也不能判断对方是否单独屏蔽了你。\n\n继续将访问对方空间接口，是否开始？"
+RISK = "无痕请求边界：仅调用白名单数据接口，不打开对方主页、说说详情页或相册页。\n\n继续将读取当前账号可见的数据，是否开始？"
 
 
 class App:
@@ -125,7 +125,7 @@ class App:
         self.restore_button.pack(side="right")
         self.forget_button = ttk.Button(sessions, text="退出并忘记登录", command=self.forget_session)
         self.forget_button.pack(side="right", padx=5)
-        self.risk_label = ttk.Label(main, text="权限检测可能留痕。拒绝访问只代表当前账号无法读取，无法判断是否被单独屏蔽。",
+        self.risk_label = ttk.Label(main, text="无痕模式：仅调用数据接口；目标主页、详情页和相册页会在发送前被拦截。拒绝访问只代表当前账号读不到，不代表对方单独屏蔽。",
                   foreground="#955b17", padding=(0, 12))
         self.risk_label.pack(fill="x")
         cards = self.cards_frame = ttk.Frame(main)
@@ -584,7 +584,7 @@ class App:
         if not rows:
             messagebox.showinfo("选择好友", "请先更新好友名单，并选择一位或多位需要检查的好友。", parent=self.root)
             return
-        if not messagebox.askyesno("确认可能留下访客记录", f"即将检测 {len(rows)} 位好友的主页、说说和留言板。\n\n{RISK}", default="no", parent=self.root):
+        if not messagebox.askyesno("确认无痕检测", f"即将通过数据接口检测 {len(rows)} 位好友的个人信息、说说和留言板，不打开对方主页。\n\n{RISK}", default="no", parent=self.root):
             return
         try:
             delay = max(5, min(120, int(self.limit_var.get())))
@@ -722,7 +722,7 @@ class App:
         ttk.Label(recent, text="条，抓完转下一人").pack(side="left")
         ttk.Radiobutton(options, text="增量补抓，遇到上次完整抓取的最新说说后转下一人", variable=self.mood_mode_var, value="incremental").pack(anchor="w", pady=3)
         ttk.Checkbutton(options, text="保存可获取的图片、视频等媒体", variable=self.mood_media_var).pack(anchor="w", pady=7)
-        ttk.Label(body, text="请求可能留下访客或浏览记录。暂停会等待当前页保存完毕；下一人会保留当前已保存的说说。", wraplength=540, foreground="#955b17").pack(anchor="w", pady=10)
+        ttk.Label(body, text="无痕模式只请求说说列表数据接口，不打开好友主页、详情页或相册页。暂停会等待当前页保存完毕；下一人会保留当前已保存的说说。", wraplength=540, foreground="#955b17").pack(anchor="w", pady=10)
         self.mood_status_var = tk.StringVar(value="等待开始 · 每位好友独立分页，历史归档保留")
         ttk.Label(body, textvariable=self.mood_status_var, wraplength=540, style="Sub.TLabel").pack(fill="x", pady=(0, 10))
         buttons = ttk.Frame(body)
@@ -760,7 +760,7 @@ class App:
             except (ValueError, tk.TclError):
                 messagebox.showinfo("检查条数", "请输入 1 到 1000000 的条数。", parent=self._mood_window or self.root)
                 return False
-        if not messagebox.askyesno("开始抓取好友说说", f"即将按顺序读取 {len(rows)} 位好友对当前账号可见的说说，可能留下访客或浏览记录。\n\n是否开始？", default="no", parent=self._mood_window or self.root):
+        if not messagebox.askyesno("开始无痕好友说说抓取", f"即将通过说说数据接口按顺序读取 {len(rows)} 位好友对当前账号可见的说说，不打开对方主页或详情页。\n\n是否开始？", default="no", parent=self._mood_window or self.root):
             return False
         from moods import MoodQueue
         runner = self.mood_queue = MoodQueue()
@@ -815,7 +815,7 @@ class App:
         options = self._archive_options()
         if options is None:
             return False
-        if not scheduled and not messagebox.askyesno("确认可能留下浏览记录", "将读取个人中心当前可见动态。\n\n" + RISK, default="no", parent=self.root):
+        if not scheduled and not messagebox.askyesno("确认读取个人中心动态", "将读取个人中心当前可见动态。\n\n" + RISK, default="no", parent=self.root):
             return False
         pages, media = options
         client, db = self.client, self.db
@@ -859,7 +859,7 @@ class App:
             self.timer_var.set(False)
             messagebox.showinfo("检查定时间隔", "请输入 10 到 1440 分钟。", parent=self.root)
             return
-        if not messagebox.askyesno("启用定时归档", f"程序运行期间，每 {minutes} 分钟读取一次动态。可能留下浏览记录，并受账号风控影响。关闭程序后停止，不会建立后台计划任务。\n\n是否启用？", default="no", parent=self.root):
+        if not messagebox.askyesno("启用定时归档", f"程序运行期间，每 {minutes} 分钟通过数据接口读取一次个人中心动态，不打开好友主页；请保持克制并留意账号风控。关闭程序后停止，不会建立后台计划任务。\n\n是否启用？", default="no", parent=self.root):
             self.timer_var.set(False)
             return
         self._timer_seconds = minutes * 60

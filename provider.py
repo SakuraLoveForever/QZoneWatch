@@ -1,7 +1,8 @@
-"""QQ 空间只读请求适配器。接口可能留痕，调用前由界面确认。
+"""QQ 空间无痕只读请求适配器。只调用白名单内的数据接口，不打开目标空间页面。
 
-协议依据 qinjintian/qq-zone 与 2015winter/QZoneExporter 的公开请求形状，
-本文件独立实现。不调用点赞、发文、访问上报或访客删除接口。
+协议依据 qinjintian/qq-zone、Mioyui/qq-fetch 与 2015winter/QZoneExporter
+的公开请求形状，本文件独立实现。TracelessAdapter 在 socket 写入前拦截
+主页、说说详情页、相册页及未知地址。不调用点赞、发文、访问上报或访客删除接口。
 登录凭据仅保存在进程内存，错误信息不包含请求地址或响应原文。
 """
 from __future__ import annotations
@@ -18,7 +19,10 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 from PIL import Image
+
+from traceless import TracelessViolation, assert_traceless
 
 BASE = "https://user.qzone.qq.com/proxy/domain/"
 LOGIN_CODES = {-3000, -4001, -87998}
@@ -345,10 +349,24 @@ def _mood_post(item, owner, nickname):
     return post
 
 
+class TracelessAdapter(HTTPAdapter):
+    """Requests adapter that enforces the allowlist before any socket write."""
+    def __init__(self, client):
+        super().__init__()
+        self._client = client
+
+    def send(self, request, **kwargs):
+        assert_traceless(request.url, own_uin=self._client._own_uin())
+        return super().send(request, **kwargs)
+
+
 class Client:
     def __init__(self, session=None):
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"})
+        adapter = TracelessAdapter(self)
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
         self.uin = ""
         self.qzonetoken = ""
         self._cursor = {0: ("0", "")}
@@ -361,7 +379,17 @@ class Client:
         candidates = [c.value for c in self.session.cookies if c.name == key]
         return candidates[-1] if candidates else ""
 
+    def _own_uin(self) -> str:
+        if self.uin and str(self.uin).isdigit():
+            return str(self.uin)
+        for key in ("p_uin", "uin"):
+            digits = self._cookie(key).lstrip("o0")
+            if digits.isdigit():
+                return digits
+        return ""
+
     def _get(self, url, **kwargs):
+        assert_traceless(url, own_uin=self._own_uin())
         try:
             response = self.session.get(url, timeout=(8, 25), allow_redirects=False, **kwargs)
         except requests.RequestException:
@@ -644,6 +672,7 @@ class Client:
     def download(self, url: str, path: Path):
         """无 Cookie 下载媒体，逐跳验证域名，失败不会覆盖已有文件。"""
         target = _media_url(url)
+        assert_traceless(target, own_uin=self._own_uin(), media=True)
         destination = Path(path)
         temporary = destination.with_name(destination.name + ".part")
         try:
@@ -655,6 +684,7 @@ class Client:
                 try:
                     if response.status_code in (301, 302, 303, 307, 308):
                         target = _media_url(urljoin(target, response.headers.get("Location", "")))
+                        assert_traceless(target, own_uin=self._own_uin(), media=True)
                         continue
                     if response.status_code != 200:
                         raise ProviderError(f"媒体下载未成功（HTTP {response.status_code}）")

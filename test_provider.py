@@ -130,7 +130,7 @@ class ProviderTests(unittest.TestCase):
         client = self.client()
         client.session.get = Mock(side_effect=requests.ConnectionError("https://example/?secret=123"))
         with self.assertRaises(provider.ProviderError) as raised:
-            client._raw("fake", {})
+            client._raw("m.qzone.qq.com/cgi-bin/new/get_msgb", {})
         self.assertNotIn("secret", str(raised.exception))
         self.assertNotIn("https", str(raised.exception))
 

@@ -11,6 +11,7 @@ import re
 import time
 
 from provider import SessionExpired
+from traceless import TracelessViolation, assert_traceless
 
 
 READ_ENDPOINT = "base.qzone.qq.com/cgi-bin/buddy/cgi_get_black"
@@ -97,7 +98,7 @@ def reciprocate(client, uin, states, stop):
     try:
         if _entry_is_public(client, account):
             return "未执行对等限制，当前空间为所有人可见，限制名单仅限制评论回复；请先在 QQ 调整谁能看我的空间"
-    except SessionExpired:
+    except (SessionExpired, TracelessViolation):
         raise
     except Exception:
         return "未执行对等限制，未能确认本人空间的访问范围"
@@ -107,7 +108,7 @@ def reciprocate(client, uin, states, stop):
         return "未执行对等限制，当前登录账号发生变化"
     try:
         before = _blacklist(client, account)
-    except SessionExpired:
+    except (SessionExpired, TracelessViolation):
         raise
     except Exception:
         return "未执行对等限制，未能完整读取本人空间禁访名单"
@@ -124,6 +125,7 @@ def reciprocate(client, uin, states, stop):
         token = client.gtk
     except Exception:
         return "未执行对等限制，当前登录凭据无效"
+    assert_traceless(WRITE_URL, own_uin=account)
     if stop.is_set():
         return "未执行对等限制，任务已停止"
     headers = {
@@ -140,6 +142,8 @@ def reciprocate(client, uin, states, stop):
                   "g_tk": token, "qzreferrer": f"https://user.qzone.qq.com/{account}"},
             headers=headers, timeout=(8, 25), allow_redirects=False,
         )
+    except TracelessViolation:
+        raise
     except Exception:
         # A timeout may happen after the server accepts the write. Never retry it.
         pass
@@ -157,6 +161,8 @@ def reciprocate(client, uin, states, stop):
         if client.uin != account:
             return "对等限制请求已尝试发送，登录账号发生变化，结果尚未核实，请手动核对"
         public_after = _entry_is_public(client, account)
+    except TracelessViolation:
+        raise
     except Exception:
         return "对等限制请求已尝试发送，读取禁访名单复核失败，结果尚未确认，未自动重试"
     if stop.is_set():

@@ -1,9 +1,10 @@
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from privacy import ENTRY_ENDPOINT, READ_ENDPOINT, WRITE_URL, MODULES, reciprocate
 from provider import SessionExpired
+from traceless import TracelessViolation
 
 
 def reply(*uins, **extra):
@@ -157,6 +158,16 @@ class PrivacyTests(unittest.TestCase):
             with self.assertRaises(SessionExpired):
                 self.run_action()
         self.client.session.post.assert_not_called()
+
+    def test_write_url_guard_blocks_page_url_and_send_violation(self):
+        with patch("privacy.WRITE_URL", "https://user.qzone.qq.com/20001"):
+            with self.assertRaises(TracelessViolation):
+                self.run_action()
+        self.client.session.post.assert_not_called()
+        self.client._query.side_effect = [entry(), reply(), reply()]
+        self.client.session.post.side_effect = TracelessViolation("blocked")
+        with self.assertRaises(TracelessViolation):
+            self.run_action()
 
     def test_cancel_during_readback_never_starts_second_read(self):
         def cancelled_readback(*args):
