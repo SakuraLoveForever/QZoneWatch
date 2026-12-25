@@ -261,6 +261,38 @@ body.is-booting .app-shell {
   gap: 6px;
 }
 
+.account-remove-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+
+.account-remove-btn:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.account-remove-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.radio-card-danger:has(input:checked) {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
 /* Navigation */
 .nav-group {
   display: flex;

@@ -434,6 +434,41 @@ class WebUIBackendTests(unittest.TestCase):
         found_scoped = self.backend.get_state(query="林知夏", author_uin="10001")
         self.assertEqual(found_scoped["posts_total"], 1)
 
+    def test_remove_account_session_only_and_full_delete(self):
+        # Seed two local accounts
+        second = Archive(self.root, "556677")
+        second.close()
+        self.assertTrue(self.backend.login_local()["ok"])
+        _wait_idle(self.backend)
+        self.assertTrue(self.sessions.has(self.root, "998877"))
+        self.assertTrue(self.backend.get_state()["online"])
+
+        # Reject invalid / traversal account ids
+        self.assertFalse(self.backend.remove_account("../998877", True)["ok"])
+
+        # Mode 1: clear login info only -> logs out & deletes saved session, keeps archive & account list
+        res1 = self.backend.remove_account("998877", False)
+        self.assertTrue(res1["ok"])
+        self.assertFalse(res1["deleted_archive"])
+        self.assertFalse(self.sessions.has(self.root, "998877"))
+        self.assertFalse(res1["state"]["online"])
+        self.assertIn("998877", res1["state"]["accounts"])
+        self.assertTrue((self.root / "998877" / "archive.sqlite3").exists())
+
+        # Mode 2: full removal -> deletes account directory and switches cleanly to remaining account
+        res2 = self.backend.remove_account("998877", True)
+        self.assertTrue(res2["ok"])
+        self.assertTrue(res2["deleted_archive"])
+        self.assertFalse((self.root / "998877").exists())
+        self.assertEqual(res2["state"]["accounts"], ["556677"])
+        self.assertEqual(res2["state"]["account"], "556677")
+
+        # Removing the last remaining account resets cleanly to empty state
+        res3 = self.backend.remove_account("556677", True)
+        self.assertTrue(res3["ok"])
+        self.assertEqual(res3["state"]["accounts"], [])
+        self.assertEqual(res3["state"]["account"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

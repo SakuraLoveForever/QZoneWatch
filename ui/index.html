@@ -187,6 +187,16 @@
             <button id="btn-open-login" class="btn btn-primary btn-sm" type="button">授权 / 登录</button>
             <button id="btn-session-quick" class="btn btn-secondary btn-sm" type="button">恢复登录</button>
           </div>
+          <button id="btn-remove-account" class="account-remove-btn" type="button" title="清除当前账号登录信息或从列表移除该账号">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+              <path d="M10 11v6"/>
+              <path d="M14 11v6"/>
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+            </svg>
+            <span>移除当前账号信息</span>
+          </button>
         </section>
 
         <!-- Primary Navigation -->
@@ -748,6 +758,40 @@
     <div class="modal-footer-bar end">
       <button id="btn-confirm-cancel" class="btn btn-secondary" type="button">取消</button>
       <button id="btn-confirm-ok" class="btn btn-primary" type="button">确认继续</button>
+    </div>
+  </dialog>
+
+  <!-- 4b. Remove Account & Login Info Modal -->
+  <dialog id="dialog-remove-account" class="modal modal-md">
+    <div class="modal-head">
+      <div>
+        <h2 class="modal-title">移除账号与登录信息</h2>
+        <p id="remove-account-sub" class="modal-sub mono">当前账号：-</p>
+      </div>
+      <button class="icon-close" data-close-dialog="dialog-remove-account" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="mood-options">
+      <label class="radio-card">
+        <input type="radio" name="remove-account-mode" value="session" checked />
+        <div>
+          <div class="radio-title">仅清除登录信息（保留本地归档）</div>
+          <div class="radio-desc">退出当前在线状态并删除本机 DPAPI 加密保存的登录凭证；已归档的好友权限、动态与本地媒体继续保留。</div>
+        </div>
+      </label>
+      <label class="radio-card radio-card-danger">
+        <input type="radio" name="remove-account-mode" value="all" />
+        <div>
+          <div class="radio-title text-danger">彻底移除该账号与本地归档</div>
+          <div class="radio-desc">清除登录凭证并删除该账号本地目录（归档数据库、头像与媒体缓存），同时将其从「本地账号」下拉列表中移除。</div>
+        </div>
+      </label>
+    </div>
+    <div id="remove-account-warning" class="notice-banner compact hidden">
+      <span>注意：彻底移除后，该账号在本机的历史权限记录、已归档动态与媒体文件将被删除且无法恢复。</span>
+    </div>
+    <div class="modal-footer-bar end">
+      <button class="btn btn-secondary" data-close-dialog="dialog-remove-account" type="button">取消</button>
+      <button id="btn-confirm-remove-account" class="btn btn-danger" type="button">确认清除登录信息</button>
     </div>
   </dialog>
 

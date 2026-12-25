@@ -712,6 +712,8 @@
     const onlineIdle = st.online && !st.busy;
     $('account-select').disabled = st.busy;
     $('btn-open-login').disabled = st.busy;
+    const removeAccBtn = $('btn-remove-account');
+    if (removeAccBtn) removeAccBtn.disabled = st.busy || !st.account;
     $('btn-sync-friends').disabled = !onlineIdle;
     $('btn-probe-all').disabled = st.busy || !st.friends.length;
     $('btn-mood-list').disabled = !onlineIdle || !st.friends.length;
@@ -960,6 +962,39 @@
     });
 
     $('btn-open-login').addEventListener('click', () => $('dialog-login').showModal());
+    const syncRemoveAccountModal = () => {
+      const mode = document.querySelector('input[name="remove-account-mode"]:checked')?.value || 'session';
+      const isAll = mode === 'all';
+      $('remove-account-warning').classList.toggle('hidden', !isAll);
+      const confirmBtn = $('btn-confirm-remove-account');
+      confirmBtn.textContent = isAll ? '确认彻底移除账号' : '确认清除登录信息';
+      confirmBtn.className = isAll ? 'btn btn-danger-solid' : 'btn btn-danger';
+    };
+    document.querySelectorAll('input[name="remove-account-mode"]').forEach((radio) => {
+      radio.addEventListener('change', syncRemoveAccountModal);
+    });
+    $('btn-remove-account').addEventListener('click', () => {
+      if (!ui.state || !ui.state.account) return;
+      $('remove-account-sub').textContent = `当前账号：QQ ${ui.state.account}` + (ui.state.has_saved_session ? '（已保存本地登录态）' : '（当前无已保存登录态）');
+      const defaultRadio = document.querySelector('input[name="remove-account-mode"][value="session"]');
+      if (defaultRadio) defaultRadio.checked = true;
+      syncRemoveAccountModal();
+      $('dialog-remove-account').showModal();
+    });
+    $('btn-confirm-remove-account').addEventListener('click', async () => {
+      if (!ui.state || !ui.state.account) return;
+      const account = ui.state.account;
+      const mode = document.querySelector('input[name="remove-account-mode"]:checked')?.value || 'session';
+      const deleteArchive = mode === 'all';
+      $('dialog-remove-account').close();
+      const res = await api().remove_account(account, deleteArchive);
+      if (res.ok) {
+        if (res.state) applyState(res.state);
+        showToast(deleteArchive ? `已彻底移除账号 ${account} 及本地归档` : `已清除账号 ${account} 的登录信息`);
+      } else if (res.error) {
+        showToast(res.error);
+      }
+    });
     $('btn-session-quick').addEventListener('click', async (e) => {
       const mode = e.currentTarget.dataset.mode;
       if (mode === 'forget') {

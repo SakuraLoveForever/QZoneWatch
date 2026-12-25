@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import gc
 import inspect
 import io
 import os
 from pathlib import Path
 import random
+import shutil
 import threading
 import time
 from typing import Any, Callable
@@ -741,6 +743,79 @@ class WebUIBackend:
         self._set_status("已退出并清除本机保存的登录状态 · 本地归档保留")
         self._emit("refresh", {"full": True})
         return {"ok": True}
+
+    def remove_account(self, account: str = "", delete_archive: bool = False) -> dict:
+        if self.busy:
+            return {"ok": False, "error": "任务正在运行，请先停止后再移除账号"}
+        target = str(account or self.account or "").strip()
+        if not target or not target.isdigit():
+            return {"ok": False, "error": "未找到可移除的有效本地账号"}
+
+        try:
+            self.sessions.forget(self.data, target)
+        except OSError:
+            self._set_status("登录状态清除失败，请检查本地文件权限")
+            return {"ok": False, "error": "登录状态清除失败，请检查本地文件权限"}
+
+        if target == self.online_account or target == self.account:
+            self._cancel_timer()
+            if self.online_account == target:
+                self.online_account = ""
+                if self.client is not None:
+                    close = getattr(self.client, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            pass
+                    self.client = None
+
+        if not delete_archive:
+            self._set_status(f"已清除账号 {target} 的登录信息 · 本地归档已保留")
+            self._emit("refresh", {"full": True})
+            return {"ok": True, "removed": target, "deleted_archive": False, "state": self._build_state()}
+
+        data_root = self.data.resolve()
+        target_dir = (self.data / target).resolve()
+        if target_dir == data_root or not target_dir.is_relative_to(data_root):
+            return {"ok": False, "error": "无效的账号目录路径"}
+
+        if target == self.account and self.db is not None:
+            old_db = self.db
+            self.db = None
+            close_db = getattr(old_db, "close", None)
+            if callable(close_db):
+                try:
+                    close_db()
+                except Exception:
+                    pass
+            gc.collect()
+
+        if target_dir.exists():
+            try:
+                shutil.rmtree(target_dir)
+            except OSError:
+                # Re-open if this was the active account so UI remains consistent.
+                if target == self.account and (target_dir / "archive.sqlite3").exists():
+                    self.open_account(target, False, _internal=True)
+                self._set_status(f"账号 {target} 的本地文件正被占用，无法删除")
+                return {"ok": False, "error": "账号目录正被其他程序占用，请关闭后再试"}
+
+        remaining = self._accounts()
+        if target == self.account:
+            if remaining:
+                self.account = ""
+                self.open_account(remaining[0], False, _internal=True)
+                self._set_status(f"已彻底移除账号 {target} · 已切换到本地账号 {remaining[0]}")
+            else:
+                self.account = ""
+                self.db = None
+                self._set_status(f"已彻底移除账号 {target} · 当前尚无本地账号")
+        else:
+            self._set_status(f"已彻底移除账号 {target} 的登录信息与本地归档")
+
+        self._emit("refresh", {"full": True})
+        return {"ok": True, "removed": target, "deleted_archive": True, "state": self._build_state()}
 
     def sync_friends(self) -> dict:
         if not self._online() or self.busy:
