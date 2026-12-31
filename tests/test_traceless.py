@@ -25,6 +25,7 @@ class TracelessTests(unittest.TestCase):
     def test_every_configured_data_endpoint_is_allowlisted(self):
         endpoints = (
             "r.qzone.qq.com/cgi-bin/tfriend/friend_ship_manager.cgi",
+            "r.qzone.qq.com/cgi-bin/tfriend/friend_show_qqfriends.cgi",
             "base.qzone.qq.com/cgi-bin/user/cgi_userinfo_get_all",
             "m.qzone.qq.com/cgi-bin/new/get_msgb",
             "taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6",

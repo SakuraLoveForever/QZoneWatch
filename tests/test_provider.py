@@ -137,13 +137,78 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("secret", str(raised.exception))
         self.assertNotIn("https", str(raised.exception))
 
+    def test_raw_501_with_waf_marker_is_a_fixed_safe_error(self):
+        for marker in ("waf", "WAF", "WaF"):
+            with self.subTest(marker=marker):
+                client = self.client()
+                reply = response(f"<html>{marker} request=fake-private-id cookie=fake-secret</html>", status=501)
+                client.session.get = Mock(return_value=reply)
+                with self.assertRaises(provider.WafBlocked) as raised:
+                    client._raw("taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6", {})
+                self.assertEqual(str(raised.exception), "请求被腾讯 WAF 拦截（HTTP 501），已停止请求，请稍后再试")
+                self.assertIsInstance(raised.exception, provider.ProviderError)
+                reply.close.assert_called_once()
+
+    def test_raw_501_without_waf_marker_is_an_unclassified_http_error(self):
+        client = self.client()
+        reply = response("Not implemented: fake-private-id", status=501)
+        client.session.get = Mock(return_value=reply)
+        with self.assertRaises(provider.ProviderError) as raised:
+            client._raw("taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6", {})
+        self.assertIs(type(raised.exception), provider.ProviderError)
+        self.assertEqual(str(raised.exception), "接口请求未成功（HTTP 501）")
+        reply.close.assert_called_once()
+
     def test_friends_requires_valid_list(self):
         client = self.client()
-        client._query = Mock(return_value={"code": 0, "data": {"items_list": [{"uin": 20002, "name": "名字", "remark": "备注"}]}})
+        client._query = Mock(return_value={"code": 0, "data": {"items": [{"uin": 20002, "name": "名字", "remark": "备注"}]}})
         self.assertEqual(client.friends(), {"20002": "备注"})
         client._query = Mock(return_value={"code": 0})
         with self.assertRaises(provider.ProviderError):
             client.friends()
+
+    def test_friends_fetches_entire_qq_roster_and_excludes_self(self):
+        client = self.client()
+        items = [{"uin": 20000 + i, "name": f"好友{i}", "groupid": i % 2} for i in range(256)]
+        items[0]["remark"] = "好友备注"
+        items.append({"uin": int(client.uin), "name": "本人", "groupid": 0})
+        client._query = Mock(return_value={"code": 0, "data": {
+            "items": items,
+            "gpnames": [{"gpid": 0, "gpname": "我的好友"}, {"gpid": 1, "gpname": "同学"}],
+        }})
+
+        friends = client.friends()
+
+        self.assertEqual(len(friends), 256)
+        self.assertNotIn(client.uin, friends)
+        self.assertEqual(friends["20000"], "好友备注")
+        self.assertEqual(friends["20255"], "好友255")
+        self.assertEqual(client.friend_groups["20000"], "我的好友")
+        self.assertEqual(client.friend_groups["20255"], "同学")
+        self.assertEqual(set(client.friend_groups), set(friends))
+        client._query.assert_called_once_with(
+            "r.qzone.qq.com/cgi-bin/tfriend/friend_show_qqfriends.cgi",
+            {"uin": client.uin, "follow_flag": "1", "groupface_flag": "0",
+             "fupdate": "1", "format": "jsonp", "callback": "shine_Callback"},
+        )
+
+    def test_friends_rejects_partial_or_wrong_schema_without_changing_groups(self):
+        client = self.client()
+        client.friend_groups = {"20002": "原分组"}
+        valid = {"uin": 20002, "name": "好友"}
+        for data in (
+            {"items_list": [valid]},
+            {"items": {}},
+            {"items": [valid, None]},
+            {"items": [valid, {"name": "缺少QQ号"}]},
+            {"items": [valid, {"uin": "错误QQ号"}]},
+            {"items": [valid, dict(valid)]},
+        ):
+            with self.subTest(data=data):
+                client._query = Mock(return_value={"code": 0, "data": data})
+                with self.assertRaises(provider.ProviderError):
+                    client.friends()
+                self.assertEqual(client.friend_groups, {"20002": "原分组"})
 
     def test_feed_html_cards_parse_actual_content_comments_and_counts(self):
         client = self.client()

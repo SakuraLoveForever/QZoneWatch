@@ -514,7 +514,7 @@ class WebUIBackendTests(unittest.TestCase):
             "code": 0,
             "data": {
                 "gpnames": [{"gpid": 0, "gpname": "我的好友"}, {"gpid": 2, "gpname": "大学同学"}],
-                "items_list": [
+                "items": [
                     {"uin": 10001, "remark": "林知夏", "groupid": 2},
                     {"uin": 10002, "remark": "陈默", "groupid": 0},
                 ],

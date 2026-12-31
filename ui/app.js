@@ -199,12 +199,6 @@
     } else if (type === 'mood_done') {
       $('mood-status-box').textContent = payload.status || '抓取结束';
       updateMoodButtons(false, false);
-      const fill = $('mood-progress-fill');
-      const pct = $('mood-progress-pct');
-      if (fill && !$('mood-progress-panel').classList.contains('hidden')) {
-        fill.style.width = '100%';
-        if (pct) pct.textContent = '100%';
-      }
     }
   };
 

@@ -35,6 +35,11 @@ class ProviderError(RuntimeError):
     pass
 
 
+class WafBlocked(ProviderError):
+    def __init__(self):
+        super().__init__("请求被腾讯 WAF 拦截（HTTP 501），已停止请求，请稍后再试")
+
+
 class SessionExpired(ProviderError):
     pass
 
@@ -670,8 +675,8 @@ class Client:
                 raise ProviderError("接口发生重定向，请稍后重试")
             if response.status_code in (401,):
                 raise SessionExpired("登录已失效，请重新扫码")
-            if response.status_code == 501:
-                raise ProviderError("触发腾讯 WAF 拦截（HTTP 501），请稍等后重试")
+            if response.status_code == 501 and b"waf" in response.content.lower():
+                raise WafBlocked()
             if response.status_code != 200:
                 raise ProviderError(f"接口请求未成功（HTTP {response.status_code}）")
             if len(response.content) > 12 * 1024 * 1024:
@@ -832,11 +837,16 @@ class Client:
         return uin
 
     def friends(self) -> dict[str, str]:
-        result = self._query("r.qzone.qq.com/cgi-bin/tfriend/friend_ship_manager.cgi", {"uin": self.uin, "do": "1", "fupdate": "1", "clean": "1", "format": "jsonp", "callback": "shine_Callback"})
+        # The relationship manager returns a ranked subset capped at 200 users.
+        # The QQ friend roster includes every friend, plus the current account.
+        result = self._query("r.qzone.qq.com/cgi-bin/tfriend/friend_show_qqfriends.cgi", {
+            "uin": self.uin, "follow_flag": "1", "groupface_flag": "0",
+            "fupdate": "1", "format": "jsonp", "callback": "shine_Callback",
+        })
         if _api_status(result) != "开放":
             raise ProviderError("好友名单接口未返回有效结果")
         data = result.get("data") if isinstance(result.get("data"), dict) else {}
-        items = data.get("items_list")
+        items = data.get("items")
         if not isinstance(items, list):
             raise ProviderError("好友名单格式发生变化，请稍后重试")
 
@@ -852,10 +862,16 @@ class Client:
 
         names: dict[str, str] = {}
         groups: dict[str, str] = {}
+        seen: set[str] = set()
         for item in items:
-            if not isinstance(item, dict) or not str(item.get("uin", "")).isdigit():
-                continue
+            if not isinstance(item, dict) or not re.fullmatch(r"[0-9]{1,20}", str(item.get("uin", ""))):
+                raise ProviderError("好友名单包含无效记录，未更新已有名单")
             uin = str(item["uin"])
+            if uin in seen:
+                raise ProviderError("好友名单包含重复记录，未更新已有名单")
+            seen.add(uin)
+            if uin == str(self.uin):
+                continue
             names[uin] = str(item.get("remark") or item.get("name") or uin)
             group_name = str(item.get("gpname") or item.get("group_name") or "").strip()
             if not group_name and item.get("groupid") is not None:

@@ -19,6 +19,7 @@ class TracelessViolation(RuntimeError):
 # saw it create a visitor record; mood detail pages are also excluded.
 API_PATHS = frozenset({
     "/proxy/domain/r.qzone.qq.com/cgi-bin/tfriend/friend_ship_manager.cgi",
+    "/proxy/domain/r.qzone.qq.com/cgi-bin/tfriend/friend_show_qqfriends.cgi",
     "/proxy/domain/base.qzone.qq.com/cgi-bin/user/cgi_userinfo_get_all",
     "/proxy/domain/m.qzone.qq.com/cgi-bin/new/get_msgb",
     "/proxy/domain/taotao.qq.com/cgi-bin/emotion_cgi_msglist_v6",

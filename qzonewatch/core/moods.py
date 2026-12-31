@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import time
 
-from qzonewatch.core.provider import ProviderError, SessionExpired
+from qzonewatch.core.provider import ProviderError, SessionExpired, WafBlocked
 
 
 class MoodQueue:
@@ -69,6 +69,7 @@ class MoodQueue:
             self._running = True
             self._paused_skip = False
         completed = skipped = denied = failed = total = new = media_failed = 0
+        blocked = False
         earliest = 0.0
 
         def resolve_item_target(uin: str, count: int) -> int:
@@ -154,8 +155,10 @@ class MoodQueue:
                         request_num = min(20, limit - count) if limit else 20
                         try:
                             posts, more = client.mood_page(uin, position, request_num)
+                        except WafBlocked:
+                            raise
                         except ProviderError as exc:
-                            # Single cooldown retry when Tencent WAF briefly returns HTTP 501.
+                            # Retain one cooldown retry for an unclassified HTTP 501.
                             if "501" in str(exc) and not stop.is_set() and not stop.wait(3.0):
                                 posts, more = client.mood_page(uin, position, request_num)
                             else:
@@ -241,6 +244,11 @@ class MoodQueue:
                 except SessionExpired:
                     db.note(uin, "说说抓取因登录失效中止，已保存内容保留")
                     raise
+                except WafBlocked as exc:
+                    failed += 1
+                    blocked = True
+                    outcome = "HTTP 501 拦截，已停止"
+                    db.note(uin, f"{exc}，已保存内容保留，未更新增量边界")
                 except PermissionError:
                     denied += 1
                     outcome = "无权限"
@@ -270,9 +278,16 @@ class MoodQueue:
                     skipped += 1
                 final_count = f"{count}/{item_target} 条" if item_target > 0 else f"{count} 条"
                 report(f"好友 {number}/{total_friends} · {name} · {outcome} · 已保存 {final_count}")
-                emit_progress(number, uin, name, count, item_target, "friend_done", finished_friend=True)
-                if stop.is_set():
+                emit_progress(number, uin, name, count, item_target,
+                              "blocked" if blocked else "friend_done", finished_friend=not blocked)
+                if blocked or stop.is_set():
                     break
+            if blocked:
+                remaining = total_friends - number
+                pending = f" · 剩余 {remaining} 人未处理" if remaining else ""
+                return (f"HTTP 501 拦截，已停止，请稍后再试{pending} · 完成 {completed} 人，"
+                        f"跳过 {skipped} 人，无权限 {denied} 人，失败 {failed} 人 · "
+                        f"已保存 {total} 条，新增 {new} 条，媒体失败 {media_failed} 项")
             state = "已停止" if stop.is_set() else "抓取结束"
             emit_progress(total_friends, "", "", 0, 0, "done", finished_friend=True)
             return f"{state} · 完成 {completed} 人，跳过 {skipped} 人，无权限 {denied} 人，失败 {failed} 人 · 保存 {total} 条，新增 {new} 条，媒体失败 {media_failed} 项"

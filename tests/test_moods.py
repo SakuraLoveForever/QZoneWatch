@@ -4,11 +4,11 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from qzonewatch.core.archive import Archive
 from qzonewatch.core.moods import MoodQueue
-from qzonewatch.core.provider import ProviderError, SessionExpired
+from qzonewatch.core.provider import ProviderError, SessionExpired, WafBlocked
 
 
 def post(identifier, uin="20001", **values):
@@ -87,6 +87,95 @@ class MoodQueueTests(unittest.TestCase):
         with self.assertRaises(SessionExpired):
             self.run_queue()
         self.assertEqual(self.client.mood_page.call_count, 1)
+
+    def test_waf_block_stops_without_retry_or_requests_for_later_friends(self):
+        self.client.mood_page.side_effect = WafBlocked()
+        progress = []
+        with patch.object(self.stop, "wait", return_value=False) as wait:
+            result = self.run_queue(progress=progress.append)
+        self.client.mood_page.assert_called_once_with("20001", 0, 20)
+        wait.assert_not_called()
+        self.assertIn("HTTP 501 拦截，已停止，请稍后再试", result)
+        self.assertIn("剩余 1 人未处理", result)
+        self.assertIn("已保存 0 条", result)
+        self.assertIn("完成 0 人", result)
+        self.assertIn("失败 1 人", result)
+        self.assertEqual(progress[-1]["stage"], "blocked")
+        self.assertLess(progress[-1]["percent"], 100)
+        self.assertFalse(any(item["stage"] == "done" for item in progress))
+        self.assertFalse(self.queue._running)
+
+    def test_waf_after_a_saved_page_preserves_posts_history_and_boundaries(self):
+        self.db.save(post("old"))
+        self.db.note("20001", "已有历史")
+        self.db.remember_mood_boundary("20001", "20001:old")
+        self.db.remember_mood_boundary("20002", "20002:old")
+        self.client.mood_page.side_effect = [([post("fresh")], True), WafBlocked()]
+        progress = []
+        result = self.run_queue(incremental=True, progress=progress.append)
+        self.assertEqual([call.args for call in self.client.mood_page.call_args_list],
+                         [("20001", 0, 20), ("20001", 20, 20)])
+        self.assertEqual({item["id"] for item in self.db.posts()}, {"20001:old", "20001:fresh"})
+        self.assertEqual(self.db.mood_boundary("20001"), "20001:old")
+        self.assertEqual(self.db.mood_boundary("20002"), "20002:old")
+        events = [item["event"] for item in self.db.events()]
+        self.assertIn("已有历史", events)
+        self.assertTrue(any("HTTP 501" in event and "拦截" in event for event in events))
+        self.assertIn("已保存 1 条", result)
+        self.assertIn("剩余 1 人未处理", result)
+        self.assertEqual(progress[-1]["total_saved"], 1)
+        self.assertEqual(progress[-1]["item_done"], 1)
+        self.assertEqual(progress[-1]["completed"], 0)
+        self.assertLess(progress[-1]["percent"], 100)
+
+    def test_waf_on_last_friend_retains_completed_friends_without_full_progress(self):
+        self.client.mood_page.side_effect = [([post("first")], False), WafBlocked()]
+        progress = []
+        result = self.run_queue(progress=progress.append)
+        self.assertEqual(self.client.mood_page.call_count, 2)
+        self.assertIn("完成 1 人", result)
+        self.assertIn("已保存 1 条", result)
+        self.assertNotIn("剩余", result)
+        self.assertEqual(self.db.mood_boundary("20001"), "20001:first")
+        self.assertEqual(self.db.mood_boundary("20002"), "")
+        self.assertEqual(progress[-1]["completed"], 1)
+        self.assertLess(progress[-1]["percent"], 100)
+
+    def test_unclassified_501_keeps_one_retry_and_continues_the_queue(self):
+        error = ProviderError("接口请求未成功（HTTP 501）")
+        self.client.mood_page.side_effect = [error, error, ([post("other", "20002")], False)]
+        with patch.object(self.stop, "wait", return_value=False) as wait:
+            result = self.run_queue()
+        wait.assert_called_once_with(3.0)
+        self.assertEqual([call.args[0] for call in self.client.mood_page.call_args_list],
+                         ["20001", "20001", "20002"])
+        self.assertIn("完成 1 人", result)
+        self.assertIn("失败 1 人", result)
+        self.assertNotIn("拦截", result)
+        self.assertEqual(self.db.mood_boundary("20002"), "20002:other")
+
+    def test_unclassified_501_retry_can_complete_normally(self):
+        self.client.mood_page.side_effect = [ProviderError("HTTP 501"), ([post("first")], False),
+                                            ([post("other", "20002")], False)]
+        progress = []
+        with patch.object(self.stop, "wait", return_value=False) as wait:
+            result = self.run_queue(progress=progress.append)
+        wait.assert_called_once_with(3.0)
+        self.assertEqual(self.client.mood_page.call_count, 3)
+        self.assertIn("完成 2 人", result)
+        self.assertIn("失败 0 人", result)
+        self.assertEqual(progress[-1]["stage"], "done")
+        self.assertEqual(progress[-1]["percent"], 100)
+
+    def test_waf_on_unclassified_501_retry_stops_the_queue(self):
+        self.client.mood_page.side_effect = [ProviderError("HTTP 501"), WafBlocked()]
+        with patch.object(self.stop, "wait", return_value=False) as wait:
+            result = self.run_queue()
+        wait.assert_called_once_with(3.0)
+        self.assertEqual([call.args[0] for call in self.client.mood_page.call_args_list],
+                         ["20001", "20001"])
+        self.assertIn("HTTP 501 拦截", result)
+        self.assertIn("剩余 1 人未处理", result)
 
     def test_skip_during_request_saves_whole_page_then_next_friend(self):
         def page(uin, pos, num):
